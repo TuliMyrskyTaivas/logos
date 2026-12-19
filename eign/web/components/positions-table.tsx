@@ -34,6 +34,7 @@ export function PositionsTable({
         <TableRow>
           <TableHeaderCell>Position</TableHeaderCell>
           <TableHeaderCell className="text-right">Quantity</TableHeaderCell>
+          <TableHeaderCell className="text-right">Avg price</TableHeaderCell>
           <TableHeaderCell className="text-right">Price</TableHeaderCell>
           <TableHeaderCell>As of</TableHeaderCell>
           <TableHeaderCell className="text-right">Value, {currency}</TableHeaderCell>
@@ -46,15 +47,21 @@ export function PositionsTable({
             totalValue > 0 && typeof position.valueBase === "number"
               ? position.valueBase / totalValue
               : null;
+          const meta = [
+            position.assetClassCode,
+            position.currency,
+            ...(position.custodians ?? []),
+          ].join(" · ");
           return (
-            <TableRow key={position.assetId}>
+            <TableRow key={position.assetIds.join("-")}>
               <TableCell>
                 <div className="font-medium">{position.name}</div>
-                <div className="text-xs text-muted-foreground">
-                  {position.assetClassCode} · {position.currency}
-                </div>
+                <div className="text-xs text-muted-foreground">{meta}</div>
               </TableCell>
               <TableCell className="text-right">{formatQuantity(position.quantity)}</TableCell>
+              <TableCell className="text-right">
+                {formatMoney(position.avgPurchasePrice, position.currency)}
+              </TableCell>
               <TableCell className="text-right">
                 {position.priced ? (
                   formatMoney(position.price, position.priceCurrency ?? position.currency)

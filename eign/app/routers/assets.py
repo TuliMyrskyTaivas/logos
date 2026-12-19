@@ -88,22 +88,30 @@ def _has_trades(session: Session, asset_id: int) -> bool:
     )
 
 
-def _ensure_unique_name(
+def _ensure_unique_asset(
     session: Session,
     owner_id: int,
     name: str,
+    custodian: str | None,
     exclude_asset_id: int | None = None,
 ) -> None:
     stmt = select(AssetModel.id).where(
         AssetModel.owner_id == owner_id, AssetModel.name == name
     )
+    stmt = stmt.where(
+        AssetModel.custodian.is_(None)
+        if custodian is None
+        else AssetModel.custodian == custodian
+    )
     if exclude_asset_id is not None:
         stmt = stmt.where(AssetModel.id != exclude_asset_id)
-    if session.execute(stmt).first() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Asset '{name}' already exists",
+    if session.execute(stmt.limit(1)).first() is not None:
+        detail = (
+            f"Asset '{name}' already exists"
+            if custodian is None
+            else f"Asset '{name}' with custodian '{custodian}' already exists"
         )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
 @router.get("", response_model=list[Asset], summary="List positions")
@@ -144,7 +152,7 @@ def create_asset(
     """Create a position. Its quantity may be set manually while it has no trades."""
     asset_class = _get_asset_class(session, payload.assetClassId)
     _validate_metal_code(asset_class, payload.metalCode)
-    _ensure_unique_name(session, user.id, payload.name)
+    _ensure_unique_asset(session, user.id, payload.name, payload.custodian)
 
     asset = AssetModel(
         owner_id=user.id,
@@ -194,9 +202,15 @@ def update_asset(
             detail="Quantity and average purchase price are derived from trades",
         )
 
+    if "name" in data or "custodian" in data:
+        name = data["name"] if data.get("name") is not None else asset.name
+        custodian = data["custodian"] if "custodian" in data else asset.custodian
+        _ensure_unique_asset(
+            session, user.id, name, custodian, exclude_asset_id=asset.id
+        )
+
     # Required fields: an explicit null is ignored, like an omitted field.
     if data.get("name") is not None:
-        _ensure_unique_name(session, user.id, data["name"], exclude_asset_id=asset.id)
         asset.name = data["name"]
 
     asset_class = asset.asset_class

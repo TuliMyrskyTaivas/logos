@@ -1919,10 +1919,12 @@ components:
       description: Portfolio value of one asset class.
     PortfolioPosition:
       properties:
-        assetId:
-          type: integer
-          title: Assetid
-          description: Database identifier of the position.
+        assetIds:
+          items:
+            type: integer
+          type: array
+          title: Assetids
+          description: Database identifiers of the merged positions.
         name:
           type: string
           title: Name
@@ -1942,7 +1944,13 @@ components:
         quantity:
           type: number
           title: Quantity
-          description: Units held.
+          description: Units held across the merged positions.
+        avgPurchasePrice:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Avgpurchaseprice
+          description: Weighted average purchase price per unit, or null.
         price:
           anyOf:
           - type: number
@@ -1980,6 +1988,12 @@ components:
           - type: 'null'
           title: Valuebase
           description: Value in the base currency.
+        custodians:
+          items:
+            type: string
+          type: array
+          title: Custodians
+          description: Brokers or storage places of the merged positions.
         priced:
           type: boolean
           title: Priced
@@ -1992,7 +2006,7 @@ components:
           description: no_instrument, no_price or no_rate when not priced.
       type: object
       required:
-      - assetId
+      - assetIds
       - name
       - assetClassId
       - assetClassCode

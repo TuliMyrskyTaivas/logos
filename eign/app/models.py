@@ -85,7 +85,13 @@ class Asset(Base):
 
     __tablename__ = "assets"
     __table_args__ = (
-        UniqueConstraint("owner_id", "name", name="uq_assets_owner_name"),
+        UniqueConstraint(
+            "owner_id",
+            "name",
+            "custodian",
+            name="uq_assets_owner_name_custodian",
+            postgresql_nulls_not_distinct=True,
+        ),
         CheckConstraint("quantity >= 0", name="ck_assets_quantity"),
         Index("ix_assets_owner", "owner_id"),
         {"schema": SCHEMA},

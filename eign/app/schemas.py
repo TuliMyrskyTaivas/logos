@@ -286,7 +286,7 @@ class Goal(BaseModel):
         default=None, description="Target annual return (0.1 = 10 %)."
     )
     allocations: list[GoalAllocation] = Field(
-        default_factory=list, description="Target weights by asset class."
+        default_factory=list[GoalAllocation], description="Target weights by asset class."
     )
     updatedAt: datetime | None = Field(default=None, description="Last update timestamp.")
 
@@ -308,7 +308,7 @@ class GoalUpdate(BaseModel):
     )
     targetTotalValue: float | None = Field(default=None, gt=0)
     targetAnnualReturn: float | None = Field(default=None, ge=-1.0, le=10.0)
-    allocations: list[GoalAllocationInput] = Field(default_factory=list)
+    allocations: list[GoalAllocationInput] = Field(default_factory=list[GoalAllocationInput])
 
 
 class GoalAllocationProgress(BaseModel):
@@ -346,7 +346,8 @@ class GoalProgress(BaseModel):
         default=None, description="actualAnnualReturn - targetAnnualReturn."
     )
     allocations: list[GoalAllocationProgress] = Field(
-        default_factory=list, description="Target vs actual weights."
+        default_factory=list[GoalAllocationProgress],
+        description="Target vs actual weights.",
     )
 
 
@@ -377,12 +378,17 @@ class PriceCreate(BaseModel):
 class PortfolioPosition(BaseModel):
     """A position valued at the latest known price."""
 
-    assetId: int = Field(description="Database identifier of the position.")
+    assetIds: list[int] = Field(
+        description="Database identifiers of the merged positions."
+    )
     name: str = Field(description="Position name.")
     assetClassId: int = Field(description="Asset class identifier.")
     assetClassCode: str = Field(description="Asset class code.")
     currency: str = Field(description="Position currency.")
-    quantity: float = Field(description="Units held.")
+    quantity: float = Field(description="Units held across the merged positions.")
+    avgPurchasePrice: float | None = Field(
+        default=None, description="Weighted average purchase price per unit, or null."
+    )
     price: float | None = Field(default=None, description="Price per unit used for valuation.")
     priceCurrency: str | None = Field(default=None, description="Currency of that price.")
     priceDate: date | None = Field(default=None, description="Date of that price.")
@@ -391,6 +397,9 @@ class PortfolioPosition(BaseModel):
     )
     value: float | None = Field(default=None, description="Value in the position currency.")
     valueBase: float | None = Field(default=None, description="Value in the base currency.")
+    custodians: list[str] = Field(
+        default_factory=list, description="Brokers or storage places of the merged positions."
+    )
     priced: bool = Field(description="Whether the position could be valued.")
     unpricedReason: str | None = Field(
         default=None, description="no_instrument, no_price or no_rate when not priced."

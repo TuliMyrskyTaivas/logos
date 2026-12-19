@@ -1248,10 +1248,10 @@ export interface components {
          */
         PortfolioPosition: {
             /**
-             * Assetid
-             * @description Database identifier of the position.
+             * Assetids
+             * @description Database identifiers of the merged positions.
              */
-            assetId: number;
+            assetIds: number[];
             /**
              * Name
              * @description Position name.
@@ -1274,9 +1274,14 @@ export interface components {
             currency: string;
             /**
              * Quantity
-             * @description Units held.
+             * @description Units held across the merged positions.
              */
             quantity: number;
+            /**
+             * Avgpurchaseprice
+             * @description Weighted average purchase price per unit, or null.
+             */
+            avgPurchasePrice?: number | null;
             /**
              * Price
              * @description Price per unit used for valuation.
@@ -1307,6 +1312,11 @@ export interface components {
              * @description Value in the base currency.
              */
             valueBase?: number | null;
+            /**
+             * Custodians
+             * @description Brokers or storage places of the merged positions.
+             */
+            custodians?: string[];
             /**
              * Priced
              * @description Whether the position could be valued.

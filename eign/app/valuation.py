@@ -165,6 +165,23 @@ class PositionValuation:
 
 
 @dataclass(frozen=True)
+class GroupedPositionValuation:
+    """Identical positions (e.g. one asset at several brokers) valued together."""
+
+    assets: tuple[AssetModel, ...]
+    price: ResolvedPrice | None
+    quantity: Decimal
+    avg_purchase_price: Decimal | None
+    value: Decimal | None
+    value_base: Decimal | None
+    unpriced_reason: str | None
+
+    @property
+    def priced(self) -> bool:
+        return self.value_base is not None and self.unpriced_reason is None
+
+
+@dataclass(frozen=True)
 class PortfolioValuation:
     """A whole portfolio valued at a date."""
 
@@ -174,6 +191,116 @@ class PortfolioValuation:
     by_class: dict[int, tuple[str, Decimal]]
     positions: list[PositionValuation]
     unpriced_count: int
+
+
+def _position_group_key(asset: AssetModel) -> tuple[str, ...]:
+    """Identity used to merge identical positions in the portfolio summary."""
+    currency = asset.currency.strip().upper()
+    unit = asset.unit.strip().lower()
+    common = (str(asset.asset_class_id), currency, unit)
+    if asset.asset_class.code == CASH_CLASS_CODE:
+        return ("cash", *common)
+
+    instrument = instrument_of(asset)
+    if instrument is not None:
+        return ("instrument", instrument.instrument_type, instrument.identifier, *common)
+
+    name = " ".join(asset.name.split()).casefold()
+    return ("name", name, *common)
+
+
+def _weighted_avg_purchase_price(assets: tuple[AssetModel, ...]) -> Decimal | None:
+    total_quantity = sum((asset.quantity for asset in assets), Decimal(0))
+    if total_quantity <= 0:
+        return None
+
+    cost = Decimal(0)
+    for asset in assets:
+        if asset.quantity <= 0:
+            continue
+        if asset.avg_purchase_price is None:
+            return None
+        cost += asset.avg_purchase_price * asset.quantity
+    return cost / total_quantity
+
+
+def _combined_price(items: list[PositionValuation]) -> ResolvedPrice | None:
+    priced_items: list[tuple[Decimal, ResolvedPrice]] = []
+    for item in items:
+        if item.price is not None:
+            priced_items.append((item.asset.quantity, item.price))
+
+    if not priced_items:
+        return None
+
+    first = priced_items[0][1]
+    if all(
+        price.price == first.price
+        and price.currency.strip().upper() == first.currency.strip().upper()
+        and price.source == first.source
+        and price.price_date == first.price_date
+        for _, price in priced_items
+    ):
+        return first
+
+    currencies = {price.currency.strip().upper() for _, price in priced_items}
+    if len(currencies) != 1:
+        return None
+
+    total_quantity = sum((quantity for quantity, _ in priced_items), Decimal(0))
+    if total_quantity <= 0:
+        prices = {price.price for _, price in priced_items}
+        if len(prices) != 1:
+            return None
+        combined = next(iter(prices))
+    else:
+        combined = (
+            sum(
+                (quantity * price.price for quantity, price in priced_items),
+                Decimal(0),
+            )
+            / total_quantity
+        )
+
+    sources = {price.source for _, price in priced_items}
+    dates = {price.price_date for _, price in priced_items}
+    return ResolvedPrice(
+        price=combined,
+        currency=next(iter(currencies)),
+        source=next(iter(sources)) if len(sources) == 1 else "mixed",
+        price_date=next(iter(dates)) if len(dates) == 1 else None,
+    )
+
+
+def aggregate_positions(
+    positions: list[PositionValuation],
+) -> list[GroupedPositionValuation]:
+    """Merge identical positions while keeping the order of first appearance."""
+    buckets: dict[tuple[str, ...], list[PositionValuation]] = {}
+    for item in positions:
+        buckets.setdefault(_position_group_key(item.asset), []).append(item)
+
+    grouped: list[GroupedPositionValuation] = []
+    for items in buckets.values():
+        assets = tuple(item.asset for item in items)
+        values = [item.value for item in items if item.value is not None]
+        base_values = [item.value_base for item in items if item.value_base is not None]
+        unpriced_reason = next(
+            (item.unpriced_reason for item in items if item.unpriced_reason is not None),
+            None,
+        )
+        grouped.append(
+            GroupedPositionValuation(
+                assets=assets,
+                price=_combined_price(items),
+                quantity=sum((asset.quantity for asset in assets), Decimal(0)),
+                avg_purchase_price=_weighted_avg_purchase_price(assets),
+                value=sum(values, Decimal(0)) if values else None,
+                value_base=sum(base_values, Decimal(0)) if base_values else None,
+                unpriced_reason=unpriced_reason,
+            )
+        )
+    return grouped
 
 
 def value_portfolio(

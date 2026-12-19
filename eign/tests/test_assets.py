@@ -61,6 +61,41 @@ def test_duplicate_name_is_rejected(
     assert response.status_code == 409
 
 
+def test_same_name_at_different_custodians_is_allowed(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    first = asset_factory(name="SBER", custodian="Брокер А")
+    second = asset_factory(name="SBER", custodian="Брокер Б")
+    assert first["id"] != second["id"]
+
+    duplicate = client.post(
+        "/assets",
+        headers=admin,
+        json={
+            "assetClassId": 1,
+            "name": "SBER",
+            "unit": "share",
+            "custodian": "Брокер А",
+        },
+    )
+    assert duplicate.status_code == 409
+
+
+def test_update_custodian_conflict_is_rejected(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    first = asset_factory(name="SBER", custodian="Брокер А")
+    asset_factory(name="SBER", custodian="Брокер Б")
+
+    response = client.patch(
+        f"/assets/{first['id']}",
+        headers=admin,
+        json={"custodian": "Брокер Б"},
+    )
+    assert response.status_code == 409
+    assert client.get(f"/assets/{first['id']}", headers=admin).json()["custodian"] == "Брокер А"
+
+
 def test_metal_positions_require_metal_code(
     client: TestClient, admin: dict[str, str]
 ) -> None:

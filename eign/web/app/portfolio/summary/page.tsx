@@ -101,8 +101,12 @@ export default async function PortfolioSummaryPage() {
         >
           <ul className="space-y-1">
             {unpriced.map((position) => (
-              <li key={position.assetId}>
-                {position.name} — {unpricedReasonLabel(position.unpricedReason)}
+              <li key={position.assetIds.join("-")}>
+                {position.name}
+                {position.custodians && position.custodians.length > 0
+                  ? ` (${position.custodians.join(", ")})`
+                  : ""}{" "}
+                — {unpricedReasonLabel(position.unpricedReason)}
               </li>
             ))}
           </ul>

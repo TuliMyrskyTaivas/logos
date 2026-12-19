@@ -171,3 +171,95 @@ def test_metal_base_currency_converts_the_portfolio(
     assert summary["unpricedCount"] == 0
     assert summary["totalValue"] == 5.0
     assert summary["positions"][0]["valueBase"] == 5.0
+
+
+def test_identical_positions_at_different_custodians_merge_in_summary(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    first = asset_factory(
+        name="ROSN",
+        ticker="ROSN",
+        custodian="Broker A",
+        quantity=10,
+        avgPurchasePrice=100,
+        currentPrice=200,
+    )
+    second = asset_factory(
+        name="ROSN",
+        ticker="ROSN",
+        custodian="Broker B",
+        quantity=30,
+        avgPurchasePrice=300,
+        currentPrice=200,
+    )
+
+    summary = _summary(client, admin)
+    assert summary["totalValue"] == 8000.0
+    assert summary["unpricedCount"] == 0
+    assert len(summary["positions"]) == 1
+
+    position = summary["positions"][0]
+    assert position["quantity"] == 40
+    assert position["valueBase"] == 8000.0
+    assert position["avgPurchasePrice"] == 250.0
+    assert position["custodians"] == ["Broker A", "Broker B"]
+    assert sorted(position["assetIds"]) == sorted([first["id"], second["id"]])
+
+
+def test_positions_page_keeps_different_custodians_separate(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset_factory(
+        name="ROSN",
+        ticker="ROSN",
+        custodian="Broker A",
+        quantity=10,
+        avgPurchasePrice=100,
+    )
+    asset_factory(
+        name="ROSN",
+        ticker="ROSN",
+        custodian="Broker B",
+        quantity=30,
+        avgPurchasePrice=300,
+    )
+
+    listed = client.get("/assets", headers=admin).json()
+    assert len(listed) == 2
+    assert [
+        (asset["custodian"], asset["quantity"], asset["avgPurchasePrice"])
+        for asset in listed
+    ] == [
+        ("Broker A", 10.0, 100.0),
+        ("Broker B", 30.0, 300.0),
+    ]
+
+
+def test_cash_accounts_of_the_same_currency_merge_in_summary(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset_factory(
+        name="RUB at Alfa",
+        assetClassId=4,
+        unit="RUB",
+        currency="RUB",
+        custodian="Alfa",
+        quantity=1000,
+    )
+    asset_factory(
+        name="RUB at Tinkoff",
+        assetClassId=4,
+        unit="RUB",
+        currency="RUB",
+        custodian="Tinkoff",
+        quantity=2000,
+    )
+
+    summary = _summary(client, admin)
+    assert summary["totalValue"] == 3000.0
+    assert len(summary["positions"]) == 1
+
+    position = summary["positions"][0]
+    assert position["quantity"] == 3000.0
+    assert position["custodians"] == ["Alfa", "Tinkoff"]
+    assert position["priced"] is True

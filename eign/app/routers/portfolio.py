@@ -19,7 +19,11 @@ from ..schemas import (
     PortfolioPosition,
     PortfolioSummary,
 )
-from ..valuation import PositionValuation, value_portfolio
+from ..valuation import (
+    GroupedPositionValuation,
+    aggregate_positions,
+    value_portfolio,
+)
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 
@@ -36,22 +40,34 @@ def _ratio(value: float | None) -> float | None:
     return round(value, 6) if value is not None else None
 
 
-def _position(item: PositionValuation) -> PortfolioPosition:
-    asset = item.asset
+def _position(item: GroupedPositionValuation) -> PortfolioPosition:
+    assets = item.assets
+    asset = assets[0]
     price = item.price
+    custodians: list[str] = []
+    for current in assets:
+        cleaned = current.custodian.strip() if current.custodian else ""
+        if cleaned and cleaned not in custodians:
+            custodians.append(cleaned)
     return PortfolioPosition(
-        assetId=asset.id,
+        assetIds=[current.id for current in assets],
         name=asset.name,
         assetClassId=asset.asset_class_id,
         assetClassCode=asset.asset_class.code,
         currency=asset.currency,
-        quantity=float(asset.quantity),
+        quantity=float(item.quantity),
+        avgPurchasePrice=(
+            float(item.avg_purchase_price)
+            if item.avg_purchase_price is not None
+            else None
+        ),
         price=float(price.price) if price is not None else None,
         priceCurrency=price.currency if price is not None else None,
         priceDate=price.price_date if price is not None else None,
         priceSource=price.source if price is not None else None,
         value=_money(item.value),
         valueBase=_money(item.value_base),
+        custodians=custodians,
         priced=item.priced,
         unpricedReason=item.unpriced_reason,
     )
@@ -68,6 +84,7 @@ def get_portfolio_summary(
     position. Values are converted to the user's base currency with CBR rates.
     """
     valuation = value_portfolio(session, user.id, user.base_currency, date.today())
+    grouped_positions = aggregate_positions(valuation.positions)
 
     by_class = [
         PortfolioClassSummary(
@@ -96,8 +113,8 @@ def get_portfolio_summary(
         asOf=valuation.as_of,
         totalValue=_money(valuation.total) or 0.0,
         byClass=by_class,
-        positions=[_position(item) for item in valuation.positions],
-        unpricedCount=valuation.unpriced_count,
+        positions=[_position(item) for item in grouped_positions],
+        unpricedCount=sum(1 for item in grouped_positions if not item.priced),
         incomeYearToDate=_money(income_actual) or 0.0,
         incomePlanYearToDate=_money(income_planned) or 0.0,
     )
