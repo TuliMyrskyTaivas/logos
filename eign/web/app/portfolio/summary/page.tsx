@@ -42,8 +42,9 @@ export default async function PortfolioSummaryPage() {
   }
 
   const currency = summary.baseCurrency;
-  const pricedCount = summary.positions.filter((position) => position.priced).length;
-  const unpriced = summary.positions.filter((position) => !position.priced);
+  const openPositions = summary.positions.filter((position) => position.quantity > 0);
+  const pricedCount = openPositions.filter((position) => position.priced).length;
+  const unpriced = openPositions.filter((position) => !position.priced);
   const periodDetail =
     performance.periodStart && performance.periodEnd
       ? `${formatDate(performance.periodStart)} – ${formatDate(performance.periodEnd)}`
@@ -65,7 +66,7 @@ export default async function PortfolioSummaryPage() {
         <KpiCard
           label="Total value"
           value={formatMoney(summary.totalValue, currency)}
-          hint={`${pricedCount} of ${summary.positions.length} positions priced`}
+          hint={`${pricedCount} of ${openPositions.length} positions priced`}
         />
         <KpiCard
           label="Income year to date"
@@ -146,10 +147,10 @@ export default async function PortfolioSummaryPage() {
 
       <SectionCard
         title="Positions"
-        description={`${summary.positions.length} position${summary.positions.length === 1 ? "" : "s"} in the portfolio`}
+        description={`${openPositions.length} position${openPositions.length === 1 ? "" : "s"} in the portfolio`}
       >
         <PositionsTable
-          positions={summary.positions}
+          positions={openPositions}
           totalValue={summary.totalValue}
           currency={currency}
         />

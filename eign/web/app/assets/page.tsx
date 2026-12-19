@@ -21,8 +21,9 @@ export default async function AssetsPage() {
       fetchTrades(identity),
     ]);
     const lockedAssetIds = [...new Set(trades.map((trade) => trade.assetId))];
+    const openAssets = assets.filter((asset) => asset.quantity > 0);
 
-    return <AssetsView assets={assets} classes={classes} lockedAssetIds={lockedAssetIds} />;
+    return <AssetsView assets={openAssets} classes={classes} lockedAssetIds={lockedAssetIds} />;
   } catch (error) {
     return (
       <ApiErrorPanel
