@@ -1,0 +1,1527 @@
+"""Import trades from a VTB broker Excel report into Eign via the HTTP API.
+
+The script reads securities trades and gold trades (``GLDRUB_TOM``) from the
+report, restores opening balances as BUY trades dated at the report period
+start, adds securities redemptions, non-trade transfers and conversions as
+SELL/BUY trades, creates the missing positions (assets) and registers every trade with
+``POST /trades``. An opening balance is skipped when prior Eign history already
+produces the same position before the report period start, so consecutive
+yearly reports can be layered without double counting. The script is
+idempotent: a trade is identified by its note (the VTB trade number, or the
+opening balance/redemption/transfer marker), so re-running it skips trades that
+were already imported. Sells rejected by the API with ``409`` (more units sold
+than held) are skipped with a warning and reported at the end.
+
+Usage (from the ``eign`` directory):
+
+    python import_vtb_broker_report.py --input 2025.xlsx --dry-run
+    python import_vtb_broker_report.py --input 2025.xlsx
+    python import_vtb_broker_report.py --help
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+import warnings
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from typing import Any, cast
+
+import openpyxl
+
+# 127.0.0.1 avoids the ~2 s Windows fallback when `localhost` resolves to ::1
+# first while the API listens only on IPv4.
+DEFAULT_API_URL = "http://127.0.0.1:8080"
+DEFAULT_LOGIN = "admin"
+DEFAULT_CUSTODIAN = "ВТБ"
+
+MONEY_QUANTUM = Decimal("0.00000001")
+OPENING_QUANTITY_TOLERANCE = Decimal("0.000001")
+ISIN_PATTERN = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+
+BALANCE_TITLE = "Отчёт об остатках ценных бумаг"
+CASH_BALANCE_TITLE = "Отчёт об остатках денежных средств"
+CASHFLOW_TITLE = "Движение денежных средств"
+MOVEMENT_TITLE = "Движение ценных бумаг"
+SECURITIES_TITLES = (
+    "Заключенные в отчетном периоде сделки с ценными бумагами",
+    "Завершенные в отчетном периоде сделки с ценными бумагами (обязательства прекращены)",
+)
+FX_TITLES = (
+    "Заключенные в отчетном периоде сделки с иностранной валютой",
+    "Завершенные в отчетном периоде сделки с иностранной валютой (обязательства прекращены)",
+)
+
+PERIOD_PATTERN = re.compile(
+    r"за\s+период\s+с\s+(\d{2}\.\d{2}\.\d{4})\s+по\s+(\d{2}\.\d{2}\.\d{4})"
+)
+RATE_START_PATTERN = re.compile(
+    r"курс\s+([a-z]{3})\s+на\s+начальную\s+дату\s+отчета\s+([0-9][0-9.,]*)"
+)
+RATE_END_PATTERN = re.compile(
+    r"курс\s+([a-z]{3})\s+на\s+конечную\s+дату\s+отчета\s+([0-9][0-9.,]*)"
+)
+
+BALANCE_HEADERS = {
+    "instrument": "Наименование ценной бумаги, № гос. регистрации, ISIN",
+    "currency": "Валюта цены (номинала для облигаций)",
+    "opening": "Входящий остаток (шт)",
+    "closing": "Исходящий остаток (шт)",
+    "price": "Цена (% для облигаций)",
+    "nominal": "Номинал",
+}
+CASH_BALANCE_HEADERS = {
+    "currency": "Валюта",
+    "incoming": "Входящий остаток денежных средств",
+}
+CASHFLOW_HEADERS = {
+    "date": "Дата",
+    "amount": "Сумма",
+    "currency": "Валюта",
+    "operation": "Тип операции",
+    "comment": "Комментарий",
+}
+MOVEMENT_HEADERS = {
+    "instrument": "Наименование ценной бумаги, № гос. регистрации, ISIN",
+    "date": "Дата операции",
+    "quantity": "Количество (шт.)",
+    "operation": "Тип операции",
+    "comment": "Комментарий",
+}
+SECURITIES_HEADERS = {
+    "instrument": "Наименование ценной бумаги, № гос. регистрации, ISIN",
+    "datetime": "Дата и время заключения сделки",
+    "side": "Вид сделки",
+    "quantity": "Количество (шт.)",
+    "price_currency": "Валюта цены (номинала для облигаций)",
+    "price": "Цена (% для облигаций)",
+    "currency": "Валюта расчётов",
+    "total": "Сумма сделки в валюте расчётов (с учётом НКД для облигаций)",
+    "fee_settle": "Комиссия Банка за расчёт по сделке",
+    "fee_conclude": "Комиссия Банка за заключение сделки",
+    "trade_no": "№ сделки",
+}
+FX_HEADERS = {
+    "instrument": "Финансовый инструмент",
+    "datetime": "Дата и время заключения сделки",
+    "side": "Вид сделки",
+    "quantity": "Количество (шт.)",
+    "price": "Цена",
+    "currency": "Валюта расчетов",
+    "fee_settle": "Комиссия Банка за расчет по сделке",
+    "fee_conclude": "Комиссия Банка за заключение сделки",
+    "trade_no": "№ сделки",
+}
+
+CATEGORY_NAMES = {"акция", "облигация", "еврооблигация", "пай", "депозитарная расписка"}
+BOND_CATEGORIES = {"облигация", "еврооблигация"}
+
+# Report balance category -> (Eign asset class code, Eign unit, metal code).
+CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None]] = {
+    "акция": ("EQUITY", "share", None),
+    "депозитарная расписка": ("EQUITY", "share", None),
+    "облигация": ("BOND", "bond", None),
+    "еврооблигация": ("BOND", "bond", None),
+    "пай": ("REIT", "unit", None),
+    "gldrub_tom": ("METAL", "g", "XAU"),
+}
+
+GOLD_INSTRUMENT_KEY = "gldrub_tom"
+
+
+@dataclass(frozen=True)
+class Instrument:
+    """Security or instrument parsed from the report."""
+
+    full_name: str
+    name: str
+    isin: str | None
+    category: str
+    currency: str | None
+    nominal: Decimal | None
+    opening_quantity: Decimal = Decimal("0")
+    closing_quantity: Decimal = Decimal("0")
+    price: Decimal | None = None
+    row: int = 0
+
+
+GOLD_INSTRUMENT = Instrument(
+    full_name="GLDRUB_TOM",
+    name="Золото",
+    isin=None,
+    category=GOLD_INSTRUMENT_KEY,
+    currency="RUB",
+    nominal=None,
+)
+
+
+@dataclass(frozen=True)
+class ReportTrade:
+    """A single trade parsed from the report."""
+
+    row: int
+    instrument: Instrument
+    trade_datetime: datetime
+    trade_type: str
+    quantity: Decimal
+    price: Decimal
+    fee: Decimal
+    currency: str
+    trade_number: str
+    note: str
+    source: str = "trade"
+
+
+@dataclass(frozen=True)
+class Redemption:
+    """Securities redemption parsed from the securities movement section."""
+
+    row: int
+    instrument: Instrument
+    redemption_date: date
+    quantity: Decimal
+    total_amount: Decimal
+    currency: str
+
+
+@dataclass(frozen=True)
+class SecuritiesTransfer:
+    """Non-trade securities movement (transfer in/out of the depository)."""
+
+    row: int
+    instrument: Instrument
+    transfer_date: date
+    quantity: Decimal
+    trade_type: str
+
+
+@dataclass(frozen=True)
+class SecuritiesConversion:
+    """Securities conversion movement (corporate action) for a held position."""
+
+    row: int
+    instrument: Instrument
+    conversion_date: date
+    quantity: Decimal
+    trade_type: str
+
+
+@dataclass(frozen=True)
+class AssetSpec:
+    """Position (asset) required by the imported trades."""
+
+    instrument_key: str
+    name: str
+    isin: str | None
+    asset_class_code: str
+    unit: str
+    currency: str
+    metal_code: str | None
+    custodian: str
+
+
+class EignApiError(RuntimeError):
+    """An HTTP error returned by the Eign API."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(f"HTTP {status}: {detail}")
+        self.status = status
+        self.detail = detail
+
+
+class EignClient:
+    """Minimal JSON client for the Eign API."""
+
+    def __init__(self, base_url: str, login: str, *, timeout: float = 30.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.login = login
+        self.timeout = timeout
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        headers = {
+            "Accept": "application/json",
+            "X-Client-CN": self.login,
+            "X-SSL-Client-Verify": "SUCCESS",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = response.read().decode("utf-8")
+                return json.loads(payload) if payload else None
+        except urllib.error.HTTPError as exc:
+            raw_detail = exc.read().decode("utf-8", errors="replace")
+            raise EignApiError(exc.code, _decode_error_detail(raw_detail)) from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"cannot reach Eign API at {self.base_url}: {exc.reason}") from exc
+
+    def get_asset_classes(self) -> list[dict[str, Any]]:
+        return list(self._request("GET", "/asset-classes"))
+
+    def get_assets(self) -> list[dict[str, Any]]:
+        return list(self._request("GET", "/assets"))
+
+    def create_asset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._request("POST", "/assets", payload))
+
+    def get_trades(self) -> list[dict[str, Any]]:
+        return list(self._request("GET", "/trades"))
+
+    def create_trade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._request("POST", "/trades", payload))
+
+
+def _decode_error_detail(payload: str) -> str:
+    """Extract the error detail from an Eign/FastAPI JSON error response."""
+    try:
+        decoded = json.loads(payload)
+    except ValueError:
+        return payload.strip() or "no response body"
+    if isinstance(decoded, dict):
+        detail = cast(dict[str, object], decoded).get("detail")
+        if detail is not None:
+            return detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
+    return payload.strip()
+
+
+def _normalize(text: object) -> str:
+    """Normalize report text for case-insensitive, whitespace-tolerant matching."""
+    return (
+        " ".join(str(text or "").replace("ё", "е").replace("Ё", "Е").split()).lower()
+    )
+
+
+def _parse_decimal_text(text: str) -> Decimal:
+    cleaned = text.strip().replace(" ", "").replace("\u00a0", "")
+    if "," in cleaned and "." in cleaned:
+        cleaned = cleaned.replace(",", "")
+    elif "," in cleaned:
+        if re.search(r",\d{3}(?:\D|$)", cleaned):
+            cleaned = cleaned.replace(",", "")
+        else:
+            cleaned = cleaned.replace(",", ".")
+    return Decimal(cleaned)
+
+
+def _to_decimal(value: object, *, default: Decimal | None = None) -> Decimal:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if default is not None:
+            return default
+        raise ValueError("missing numeric value")
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    return _parse_decimal_text(str(value))
+
+
+def _to_money(value: Decimal) -> float:
+    return float(value.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP))
+
+
+def _format_decimal(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _convert_price(
+    amount: Decimal,
+    from_currency: str,
+    to_currency: str,
+    rates_end: dict[str, Decimal],
+) -> Decimal:
+    """Convert an amount between currencies using the report end rates to RUB."""
+    if from_currency == to_currency:
+        return amount
+
+    def rub_rate(currency: str) -> Decimal:
+        if currency == "RUB":
+            return Decimal(1)
+        rate = rates_end.get(currency)
+        if rate is None or rate <= 0:
+            raise ValueError(f"report has no end-of-period rate for {currency}")
+        return rate
+
+    return amount * rub_rate(from_currency) / rub_rate(to_currency)
+
+
+def _parse_datetime(value: object) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("missing trade datetime")
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y"):
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f"unsupported trade datetime: {text!r}")
+
+
+def _normalize_currency(value: object) -> str:
+    code = str(value or "").strip().upper()
+    if code == "RUR":
+        code = "RUB"
+    if not re.fullmatch(r"[A-Z]{3}", code):
+        raise ValueError(f"unsupported currency: {value!r}")
+    return code
+
+
+def _parse_side(value: object, row: int) -> str:
+    side = _normalize(value)
+    if side == "покупка":
+        return "BUY"
+    if side == "продажа":
+        return "SELL"
+    raise ValueError(f"unknown trade side {value!r} in row {row}")
+
+
+def _find_section(ws: Any, titles: tuple[str, ...]) -> int:
+    wanted = {_normalize(title) for title in titles}
+    for row in range(1, ws.max_row + 1):
+        for col in range(1, min(ws.max_column, 4) + 1):
+            if _normalize(ws.cell(row, col).value) in wanted:
+                return row
+    raise ValueError(f"report section not found: {titles[0]!r}")
+
+
+def _find_header_row(ws: Any, title_row: int) -> int:
+    for row in range(title_row + 1, min(ws.max_row, title_row + 10) + 1):
+        filled = sum(
+            1
+            for col in range(1, ws.max_column + 1)
+            if ws.cell(row, col).value not in (None, "")
+        )
+        if filled >= 3:
+            return row
+    raise ValueError(f"header row not found after row {title_row}")
+
+
+def _read_header_columns(ws: Any, header_row: int, expected: dict[str, str]) -> dict[str, int]:
+    normalized_cells = [
+        (col, _normalize(ws.cell(header_row, col).value))
+        for col in range(1, ws.max_column + 1)
+        if _normalize(ws.cell(header_row, col).value)
+    ]
+    columns: dict[str, int] = {}
+    for key, header in expected.items():
+        wanted = _normalize(header)
+        matches = [col for col, text in normalized_cells if text == wanted]
+        if not matches:
+            raise ValueError(f"column {header!r} not found in header row {header_row}")
+        columns[key] = matches[0]
+    return columns
+
+
+def _parse_period_start(ws: Any) -> date:
+    for row in range(1, min(ws.max_row, 10) + 1):
+        for col in range(1, ws.max_column + 1):
+            raw = ws.cell(row, col).value
+            if not isinstance(raw, str) or "за период" not in raw.lower():
+                continue
+            match = PERIOD_PATTERN.search(_normalize(raw))
+            if match:
+                return datetime.strptime(match.group(1), "%d.%m.%Y").date()
+    raise ValueError("report period is not found in the workbook title")
+
+
+def _parse_rates(ws: Any) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    """Parse start/end currency rates to RUB from the report header."""
+    rates_start: dict[str, Decimal] = {}
+    rates_end: dict[str, Decimal] = {}
+    for row in range(1, min(ws.max_row, 40) + 1):
+        for col in range(1, ws.max_column + 1):
+            raw = ws.cell(row, col).value
+            if not isinstance(raw, str) or "курс" not in raw.lower():
+                continue
+            text = _normalize(raw)
+            for match in RATE_START_PATTERN.finditer(text):
+                code = _normalize_currency(match.group(1).upper())
+                rates_start[code] = _parse_decimal_text(match.group(2))
+            for match in RATE_END_PATTERN.finditer(text):
+                code = _normalize_currency(match.group(1).upper())
+                rates_end[code] = _parse_decimal_text(match.group(2))
+    return rates_start, rates_end
+
+
+def _parse_cash_balances(ws: Any) -> dict[str, Decimal]:
+    """Return incoming cash balances by currency from the cash balances report."""
+    title_row = _find_section(ws, (CASH_BALANCE_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, CASH_BALANCE_HEADERS)
+
+    total_row: int | None = None
+    total_col: int | None = None
+    for row in range(header_row + 1, min(ws.max_row, header_row + 5) + 1):
+        for col in range(1, ws.max_column + 1):
+            if _normalize(ws.cell(row, col).value) == "итого":
+                total_row = row
+                total_col = col
+                break
+        if total_col is not None:
+            break
+    if total_row is None or total_col is None:
+        raise ValueError("cannot find the incoming cash total column")
+
+    balances: dict[str, Decimal] = {}
+    for row in range(total_row + 1, ws.max_row + 1):
+        raw_currency = ws.cell(row, columns["currency"]).value
+        code = str(raw_currency or "").strip().upper()
+        if not code:
+            break
+        if _normalize(code).startswith("сумма денежных средств"):
+            break
+        if code == "RUR":
+            code = "RUB"
+        if not re.fullmatch(r"[A-Z]{3}", code):
+            continue
+        balances[code] = _to_decimal(
+            ws.cell(row, total_col).value, default=Decimal("0")
+        )
+    return balances
+
+
+def _parse_cash_redemptions(ws: Any) -> list[tuple[date, Decimal, str, str]]:
+    title_row = _find_section(ws, (CASHFLOW_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, CASHFLOW_HEADERS)
+    stop_row = _find_section(ws, (BALANCE_TITLE,))
+
+    redemptions: list[tuple[date, Decimal, str, str]] = []
+    for row in range(header_row + 1, stop_row):
+        operation = ws.cell(row, columns["operation"]).value
+        if operation is None or "погашение ценных бумаг" not in _normalize(operation):
+            continue
+        op_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
+        amount = _to_decimal(ws.cell(row, columns["amount"]).value)
+        currency = _normalize_currency(ws.cell(row, columns["currency"]).value)
+        comment = str(ws.cell(row, columns["comment"]).value or "").strip()
+        redemptions.append((op_date, amount, currency, comment))
+    return redemptions
+
+
+def _comment_matches_instrument(comment: str, full_name: str) -> bool:
+    normalized_comment = _normalize(comment)
+    for part in full_name.split(","):
+        normalized_part = _normalize(part)
+        if len(normalized_part) >= 3 and normalized_part in normalized_comment:
+            return True
+    return False
+
+
+def _split_instrument_name(full_name: str, row: int) -> tuple[str, str | None]:
+    parts = [part.strip() for part in full_name.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"empty instrument name in row {row}")
+    name = parts[0]
+    isin: str | None = None
+    if len(parts) > 1:
+        candidate = parts[-1].upper()
+        if ISIN_PATTERN.match(candidate):
+            isin = candidate
+    return name, isin
+
+
+def _infer_missing_instrument(full_name: str, row: int) -> Instrument:
+    """Build an instrument that is absent from the balances section.
+
+    The balances report omits positions that were opened and closed within the
+    year, so their class has to be inferred from the registration number and
+    the name; anything unidentified is treated as shares.
+    """
+    name, isin = _split_instrument_name(full_name, row)
+    parts = [part.strip() for part in full_name.split(",") if part.strip()]
+    registration_number = parts[-2].lower() if len(parts) >= 3 else ""
+    normalized = _normalize(full_name)
+    if registration_number.startswith("4b"):
+        category = "облигация"
+    elif any(marker in normalized for marker in ("etf", "зпиф", "парус", "сбл")):
+        category = "пай"
+    else:
+        category = "акция"
+    return Instrument(
+        full_name=full_name,
+        name=name,
+        isin=isin,
+        category=category,
+        currency=None,
+        nominal=None,
+        row=row,
+    )
+
+
+def _parse_redemptions(ws: Any, instruments: dict[str, Instrument]) -> list[Redemption]:
+    """Parse securities redemptions from the securities movement section."""
+    cash_redemptions = _parse_cash_redemptions(ws)
+    title_row = _find_section(ws, (MOVEMENT_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, MOVEMENT_HEADERS)
+    stop_row = _find_section(ws, SECURITIES_TITLES)
+
+    redemptions: list[Redemption] = []
+    for row in range(header_row + 1, stop_row):
+        operation = ws.cell(row, columns["operation"]).value
+        if operation is None or not _normalize(operation).startswith("погашение"):
+            continue
+        raw_instrument = ws.cell(row, columns["instrument"]).value
+        full_name = str(raw_instrument or "").strip()
+        if not full_name:
+            continue
+        instrument = instruments.get(_normalize(full_name))
+        if instrument is None:
+            instrument = _infer_missing_instrument(full_name, row)
+            instruments[_normalize(full_name)] = instrument
+
+        redemption_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
+        quantity = abs(_to_decimal(ws.cell(row, columns["quantity"]).value))
+        if quantity <= 0:
+            raise ValueError(f"non-positive redemption quantity in row {row}")
+        candidates = [
+            item
+            for item in cash_redemptions
+            if item[0] == redemption_date
+            and _comment_matches_instrument(item[3], full_name)
+        ]
+        if not candidates:
+            candidates = [
+                item for item in cash_redemptions if item[0] == redemption_date
+            ]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"cannot match cash flow redemption for {full_name!r} on "
+                f"{redemption_date:%d.%m.%Y} (candidates: {len(candidates)})"
+            )
+        _, total_amount, currency, _ = candidates[0]
+        redemptions.append(
+            Redemption(
+                row=row,
+                instrument=instrument,
+                redemption_date=redemption_date,
+                quantity=quantity,
+                total_amount=total_amount,
+                currency=currency,
+            )
+        )
+    return redemptions
+
+
+def _parse_transfers(ws: Any, instruments: dict[str, Instrument]) -> list[SecuritiesTransfer]:
+    """Parse non-trade securities transfers (write-off / receipt) from movements."""
+    title_row = _find_section(ws, (MOVEMENT_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, MOVEMENT_HEADERS)
+    stop_row = _find_section(ws, SECURITIES_TITLES)
+
+    transfers: list[SecuritiesTransfer] = []
+    for row in range(header_row + 1, stop_row):
+        operation = ws.cell(row, columns["operation"]).value
+        if operation is None:
+            continue
+        normalized_operation = _normalize(operation)
+        if normalized_operation.startswith("списание"):
+            trade_type = "SELL"
+        elif normalized_operation.startswith("зачисление"):
+            trade_type = "BUY"
+        else:
+            continue
+        raw_instrument = ws.cell(row, columns["instrument"]).value
+        full_name = str(raw_instrument or "").strip()
+        if not full_name:
+            continue
+        instrument = instruments.get(_normalize(full_name))
+        if instrument is None:
+            instrument = _infer_missing_instrument(full_name, row)
+            instruments[_normalize(full_name)] = instrument
+        transfer_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
+        quantity = abs(_to_decimal(ws.cell(row, columns["quantity"]).value))
+        if quantity <= 0:
+            raise ValueError(f"non-positive transfer quantity in row {row}")
+        transfers.append(
+            SecuritiesTransfer(
+                row=row,
+                instrument=instrument,
+                transfer_date=transfer_date,
+                quantity=quantity,
+                trade_type=trade_type,
+            )
+        )
+    return transfers
+
+
+def _parse_conversions(
+    ws: Any,
+    instruments: dict[str, Instrument],
+    balance_keys: frozenset[str],
+) -> list[SecuritiesConversion]:
+    """Parse securities conversions for instruments present in the balances."""
+    title_row = _find_section(ws, (MOVEMENT_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, MOVEMENT_HEADERS)
+    stop_row = _find_section(ws, SECURITIES_TITLES)
+
+    conversions: list[SecuritiesConversion] = []
+    for row in range(header_row + 1, stop_row):
+        operation = ws.cell(row, columns["operation"]).value
+        if operation is None or not _normalize(operation).startswith("конвертация"):
+            continue
+        raw_instrument = ws.cell(row, columns["instrument"]).value
+        full_name = str(raw_instrument or "").strip()
+        if not full_name:
+            continue
+        key = _normalize(full_name)
+        if key not in balance_keys:
+            # Temporary tickers absent from the balances (net zero) are skipped.
+            continue
+        instrument = instruments.get(key)
+        if instrument is None:
+            instrument = _infer_missing_instrument(full_name, row)
+            instruments[key] = instrument
+        raw_quantity = _to_decimal(ws.cell(row, columns["quantity"]).value)
+        if raw_quantity == 0:
+            continue
+        conversion_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
+        conversions.append(
+            SecuritiesConversion(
+                row=row,
+                instrument=instrument,
+                conversion_date=conversion_date,
+                quantity=abs(raw_quantity),
+                trade_type="BUY" if raw_quantity > 0 else "SELL",
+            )
+        )
+    return conversions
+
+
+def _parse_instruments(ws: Any) -> dict[str, Instrument]:
+    title_row = _find_section(ws, (BALANCE_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, BALANCE_HEADERS)
+
+    instruments: dict[str, Instrument] = {}
+    category: str | None = None
+    for row in range(header_row + 1, ws.max_row + 1):
+        raw_name = ws.cell(row, columns["instrument"]).value
+        full_name = str(raw_name).strip() if raw_name is not None else ""
+        normalized = _normalize(full_name)
+        if not full_name:
+            break
+        if normalized in CATEGORY_NAMES:
+            category = normalized
+            continue
+        if normalized.startswith("итого"):
+            break
+        if category is None:
+            continue
+
+        name, isin = _split_instrument_name(full_name, row)
+        raw_currency = ws.cell(row, columns["currency"]).value
+        currency = (
+            _normalize_currency(raw_currency)
+            if raw_currency not in (None, "")
+            else None
+        )
+        raw_nominal = ws.cell(row, columns["nominal"]).value
+        nominal = (
+            _to_decimal(raw_nominal) if raw_nominal not in (None, "") else None
+        )
+        raw_price = ws.cell(row, columns["price"]).value
+        price = (
+            _to_decimal(raw_price) if raw_price not in (None, "") else None
+        )
+        instruments[normalized] = Instrument(
+            full_name=full_name,
+            name=name,
+            isin=isin,
+            category=category,
+            currency=currency,
+            nominal=nominal,
+            opening_quantity=_to_decimal(
+                ws.cell(row, columns["opening"]).value, default=Decimal("0")
+            ),
+            closing_quantity=_to_decimal(
+                ws.cell(row, columns["closing"]).value, default=Decimal("0")
+            ),
+            price=price,
+            row=row,
+        )
+    if not instruments:
+        raise ValueError("no instruments found in the securities balances section")
+    return instruments
+
+
+def _parse_securities_trades(ws: Any, instruments: dict[str, Instrument]) -> list[ReportTrade]:
+    title_row = _find_section(ws, SECURITIES_TITLES)
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, SECURITIES_HEADERS)
+
+    trades: list[ReportTrade] = []
+    for row in range(header_row + 1, ws.max_row + 1):
+        raw_name = ws.cell(row, columns["instrument"]).value
+        full_name = str(raw_name).strip() if raw_name is not None else ""
+        if not full_name:
+            break
+        instrument = instruments.get(_normalize(full_name))
+        if instrument is None:
+            instrument = _infer_missing_instrument(full_name, row)
+            instruments[_normalize(full_name)] = instrument
+
+        trade_datetime = _parse_datetime(ws.cell(row, columns["datetime"]).value)
+        trade_type = _parse_side(ws.cell(row, columns["side"]).value, row)
+        quantity = _to_decimal(ws.cell(row, columns["quantity"]).value)
+        if quantity <= 0:
+            raise ValueError(f"non-positive quantity {quantity} in row {row}")
+
+        if instrument.category in BOND_CATEGORIES:
+            # Bond prices in the report are percentages of the face value and
+            # the trade amount includes accrued coupon income (НКД).
+            total = _to_decimal(ws.cell(row, columns["total"]).value)
+            price = total / quantity
+        else:
+            price = _to_decimal(ws.cell(row, columns["price"]).value)
+        if price < 0:
+            raise ValueError(f"negative price {price} in row {row}")
+
+        currency = _normalize_currency(ws.cell(row, columns["currency"]).value)
+        raw_price_currency = ws.cell(row, columns["price_currency"]).value
+        price_currency = (
+            _normalize_currency(raw_price_currency)
+            if raw_price_currency not in (None, "")
+            else currency
+        )
+        if price_currency != currency:
+            raise ValueError(
+                f"price currency {price_currency} differs from settlement currency "
+                f"{currency} in row {row}"
+            )
+
+        fee = _to_decimal(
+            ws.cell(row, columns["fee_settle"]).value, default=Decimal("0")
+        ) + _to_decimal(
+            ws.cell(row, columns["fee_conclude"]).value, default=Decimal("0")
+        )
+        trade_number = str(ws.cell(row, columns["trade_no"]).value or "").strip()
+        if not trade_number:
+            raise ValueError(f"missing VTB trade number in row {row}")
+
+        trades.append(
+            ReportTrade(
+                row=row,
+                instrument=instrument,
+                trade_datetime=trade_datetime,
+                trade_type=trade_type,
+                quantity=quantity,
+                price=price,
+                fee=fee,
+                currency=currency,
+                trade_number=trade_number,
+                note=f"ВТБ, № сделки {trade_number}",
+            )
+        )
+    return trades
+
+
+def _parse_fx_trades(ws: Any) -> tuple[list[ReportTrade], int]:
+    title_row = _find_section(ws, FX_TITLES)
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, FX_HEADERS)
+
+    trades: list[ReportTrade] = []
+    ignored = 0
+    for row in range(header_row + 1, ws.max_row + 1):
+        raw_name = ws.cell(row, columns["instrument"]).value
+        instrument_name = str(raw_name).strip() if raw_name is not None else ""
+        if not instrument_name:
+            break
+        if _normalize(instrument_name) != GOLD_INSTRUMENT_KEY:
+            ignored += 1
+            continue
+
+        trade_datetime = _parse_datetime(ws.cell(row, columns["datetime"]).value)
+        trade_type = _parse_side(ws.cell(row, columns["side"]).value, row)
+        quantity = _to_decimal(ws.cell(row, columns["quantity"]).value)
+        if quantity <= 0:
+            raise ValueError(f"non-positive quantity {quantity} in row {row}")
+        price = _to_decimal(ws.cell(row, columns["price"]).value)
+        if price < 0:
+            raise ValueError(f"negative price {price} in row {row}")
+        currency = _normalize_currency(ws.cell(row, columns["currency"]).value)
+        fee = _to_decimal(
+            ws.cell(row, columns["fee_settle"]).value, default=Decimal("0")
+        ) + _to_decimal(
+            ws.cell(row, columns["fee_conclude"]).value, default=Decimal("0")
+        )
+        trade_number = str(ws.cell(row, columns["trade_no"]).value or "").strip()
+        if not trade_number:
+            raise ValueError(f"missing VTB trade number in row {row}")
+
+        trades.append(
+            ReportTrade(
+                row=row,
+                instrument=GOLD_INSTRUMENT,
+                trade_datetime=trade_datetime,
+                trade_type=trade_type,
+                quantity=quantity,
+                price=price,
+                fee=fee,
+                currency=currency,
+                trade_number=trade_number,
+                note=f"ВТБ, № сделки {trade_number}",
+            )
+        )
+    return trades, ignored
+
+
+def _opening_price(
+    instrument: Instrument,
+    asset_currency: str,
+    redemption_terms: tuple[Decimal, str] | None,
+    rates_end: dict[str, Decimal],
+) -> Decimal:
+    balance_currency = instrument.currency
+    if instrument.category in BOND_CATEGORIES:
+        if (
+            instrument.price is not None
+            and instrument.price > 0
+            and instrument.nominal is not None
+            and instrument.nominal > 0
+        ):
+            price = instrument.price / Decimal(100) * instrument.nominal
+        elif redemption_terms is not None:
+            price, balance_currency = redemption_terms
+        else:
+            raise ValueError(
+                f"cannot determine opening price for bond {instrument.full_name!r}"
+            )
+    elif instrument.price is not None and instrument.price > 0:
+        price = instrument.price
+    elif redemption_terms is not None:
+        price, balance_currency = redemption_terms
+    else:
+        raise ValueError(
+            f"cannot determine opening price for {instrument.full_name!r}"
+        )
+
+    if balance_currency is not None and balance_currency != asset_currency:
+        price = _convert_price(price, balance_currency, asset_currency, rates_end)
+    return price
+
+
+def _resolve_asset_currency(
+    key: str,
+    instrument: Instrument,
+    trade_currencies: dict[str, set[str]],
+    redemption_terms: dict[str, tuple[Decimal, str]],
+) -> str:
+    currencies = trade_currencies.get(key, set())
+    if len(currencies) > 1:
+        raise ValueError(
+            f"instrument {instrument.full_name!r} has multiple trade currencies: "
+            f"{sorted(currencies)}"
+        )
+    if currencies:
+        return next(iter(currencies))
+    if instrument.currency is not None:
+        return instrument.currency
+    redemption = redemption_terms.get(key)
+    if redemption is not None:
+        return redemption[1]
+    raise ValueError(
+        f"cannot determine currency for {instrument.full_name!r}"
+    )
+
+
+def _build_opening_trades(
+    instruments: dict[str, Instrument],
+    trade_currencies: dict[str, set[str]],
+    redemption_terms: dict[str, tuple[Decimal, str]],
+    period_start: date,
+    rates_end: dict[str, Decimal],
+) -> list[ReportTrade]:
+    opening_trades: list[ReportTrade] = []
+    opening_datetime = datetime.combine(period_start, time.min)
+    for key, instrument in instruments.items():
+        if instrument.opening_quantity <= 0:
+            continue
+        redemption = redemption_terms.get(key)
+        asset_currency = _resolve_asset_currency(
+            key, instrument, trade_currencies, redemption_terms
+        )
+
+        price = _opening_price(instrument, asset_currency, redemption, rates_end)
+        if price <= 0:
+            raise ValueError(
+                f"cannot determine positive opening price for {instrument.full_name!r}"
+            )
+        opening_trades.append(
+            ReportTrade(
+                row=instrument.row,
+                instrument=instrument,
+                trade_datetime=opening_datetime,
+                trade_type="BUY",
+                quantity=instrument.opening_quantity,
+                price=price,
+                fee=Decimal("0"),
+                currency=asset_currency,
+                trade_number=f"OPEN-{period_start:%Y%m%d}-{key}",
+                note=(
+                    f"ВТБ, входящий остаток на {period_start:%d.%m.%Y}: "
+                    f"{instrument.full_name}"
+                ),
+                source="opening",
+            )
+        )
+    return opening_trades
+
+
+def _build_redemption_trades(
+    redemptions: list[Redemption],
+) -> tuple[list[ReportTrade], dict[str, tuple[Decimal, str]]]:
+    trades: list[ReportTrade] = []
+    terms: dict[str, tuple[Decimal, str]] = {}
+    for redemption in redemptions:
+        price = redemption.total_amount / redemption.quantity
+        key = _normalize(redemption.instrument.full_name)
+        terms.setdefault(key, (price, redemption.currency))
+        trades.append(
+            ReportTrade(
+                row=redemption.row,
+                instrument=redemption.instrument,
+                trade_datetime=datetime.combine(redemption.redemption_date, time.min),
+                trade_type="SELL",
+                quantity=redemption.quantity,
+                price=price,
+                fee=Decimal("0"),
+                currency=redemption.currency,
+                trade_number=(
+                    f"REDEMPTION-{redemption.redemption_date:%Y%m%d}"
+                    f"-{redemption.row}"
+                ),
+                note=(
+                    f"ВТБ, погашение ЦБ {redemption.redemption_date:%d.%m.%Y}: "
+                    f"{redemption.instrument.full_name}"
+                ),
+                source="redemption",
+            )
+        )
+    return trades, terms
+
+
+def _build_transfer_trades(
+    transfers: list[SecuritiesTransfer],
+    trade_currencies: dict[str, set[str]],
+    redemption_terms: dict[str, tuple[Decimal, str]],
+) -> list[ReportTrade]:
+    trades: list[ReportTrade] = []
+    for transfer in transfers:
+        key = _normalize(transfer.instrument.full_name)
+        currency = _resolve_asset_currency(
+            key, transfer.instrument, trade_currencies, redemption_terms
+        )
+        label = "списание ЦБ" if transfer.trade_type == "SELL" else "зачисление ЦБ"
+        trades.append(
+            ReportTrade(
+                row=transfer.row,
+                instrument=transfer.instrument,
+                trade_datetime=datetime.combine(transfer.transfer_date, time.min),
+                trade_type=transfer.trade_type,
+                quantity=transfer.quantity,
+                price=Decimal("0"),
+                fee=Decimal("0"),
+                currency=currency,
+                trade_number=(
+                    f"TRANSFER-{transfer.transfer_date:%Y%m%d}-{transfer.row}"
+                ),
+                note=(
+                    f"ВТБ, {label} {transfer.transfer_date:%d.%m.%Y}: "
+                    f"{transfer.instrument.full_name}"
+                ),
+                source="transfer",
+            )
+        )
+    return trades
+
+
+def _build_conversion_trades(
+    conversions: list[SecuritiesConversion],
+    trade_currencies: dict[str, set[str]],
+    redemption_terms: dict[str, tuple[Decimal, str]],
+    rates_end: dict[str, Decimal],
+) -> list[ReportTrade]:
+    trades: list[ReportTrade] = []
+    for conversion in conversions:
+        key = _normalize(conversion.instrument.full_name)
+        currency = _resolve_asset_currency(
+            key, conversion.instrument, trade_currencies, redemption_terms
+        )
+        price = _opening_price(
+            conversion.instrument,
+            currency,
+            redemption_terms.get(key),
+            rates_end,
+        )
+        trades.append(
+            ReportTrade(
+                row=conversion.row,
+                instrument=conversion.instrument,
+                trade_datetime=datetime.combine(conversion.conversion_date, time.min),
+                trade_type=conversion.trade_type,
+                quantity=conversion.quantity,
+                price=price,
+                fee=Decimal("0"),
+                currency=currency,
+                trade_number=(
+                    f"CONVERSION-{conversion.conversion_date:%Y%m%d}"
+                    f"-{conversion.row}"
+                ),
+                note=(
+                    f"ВТБ, конвертация ЦБ {conversion.conversion_date:%d.%m.%Y}: "
+                    f"{conversion.instrument.full_name}"
+                ),
+                source="conversion",
+            )
+        )
+    return trades
+
+
+def _build_gold_opening_trade(
+    fx_trades: list[ReportTrade],
+    cash_balances: dict[str, Decimal],
+    period_start: date,
+    rates_start: dict[str, Decimal],
+) -> ReportTrade | None:
+    has_gold_trades = any(
+        _normalize(trade.instrument.full_name) == GOLD_INSTRUMENT_KEY
+        for trade in fx_trades
+    )
+    if not has_gold_trades:
+        return None
+    quantity = cash_balances.get("GLD", Decimal("0"))
+    if quantity <= 0:
+        return None
+    rate = rates_start.get("GLD")
+    if rate is None or rate <= 0:
+        raise ValueError(
+            "report has no GLD start rate for the gold opening balance"
+        )
+    return ReportTrade(
+        row=0,
+        instrument=GOLD_INSTRUMENT,
+        trade_datetime=datetime.combine(period_start, time.min),
+        trade_type="BUY",
+        quantity=quantity,
+        price=rate,
+        fee=Decimal("0"),
+        currency="RUB",
+        trade_number=f"OPEN-{period_start:%Y%m%d}-GLD",
+        note=(
+            f"ВТБ, входящий остаток на {period_start:%d.%m.%Y}: "
+            f"{GOLD_INSTRUMENT.full_name}"
+        ),
+        source="opening",
+    )
+
+
+def parse_report(path: Path) -> tuple[list[ReportTrade], int]:
+    """Parse the workbook and return chronological trades plus ignored FX count."""
+    with warnings.catch_warnings():
+        # The VTB workbook has no default style; openpyxl warns about it.
+        warnings.filterwarnings(
+            "ignore", message="Workbook contains no default style", category=UserWarning
+        )
+        workbook = openpyxl.load_workbook(path, data_only=True)
+    try:
+        ws = workbook.active
+        period_start = _parse_period_start(ws)
+        rates_start, rates_end = _parse_rates(ws)
+        cash_balances = _parse_cash_balances(ws)
+        instruments = _parse_instruments(ws)
+        balance_keys = frozenset(instruments.keys())
+        securities_trades = _parse_securities_trades(ws, instruments)
+        fx_trades, ignored_fx = _parse_fx_trades(ws)
+        redemptions = _parse_redemptions(ws, instruments)
+        transfers = _parse_transfers(ws, instruments)
+        conversions = _parse_conversions(ws, instruments, balance_keys)
+    finally:
+        workbook.close()
+
+    regular_trades = securities_trades + fx_trades
+    trade_currencies: dict[str, set[str]] = {}
+    for trade in regular_trades:
+        key = _normalize(trade.instrument.full_name)
+        trade_currencies.setdefault(key, set()).add(trade.currency)
+
+    redemption_trades, redemption_terms = _build_redemption_trades(redemptions)
+    opening_trades = _build_opening_trades(
+        instruments, trade_currencies, redemption_terms, period_start, rates_end
+    )
+    gold_opening = _build_gold_opening_trade(
+        fx_trades, cash_balances, period_start, rates_start
+    )
+    if gold_opening is not None:
+        opening_trades.append(gold_opening)
+    transfer_trades = _build_transfer_trades(
+        transfers, trade_currencies, redemption_terms
+    )
+    conversion_trades = _build_conversion_trades(
+        conversions, trade_currencies, redemption_terms, rates_end
+    )
+
+    trades = sorted(
+        regular_trades
+        + opening_trades
+        + redemption_trades
+        + transfer_trades
+        + conversion_trades,
+        key=lambda trade: (trade.trade_datetime, trade.row),
+    )
+    seen_numbers: set[str] = set()
+    seen_notes: set[str] = set()
+    for trade in trades:
+        if trade.trade_number in seen_numbers:
+            raise ValueError(
+                f"duplicate VTB trade number {trade.trade_number!r} (row {trade.row})"
+            )
+        seen_numbers.add(trade.trade_number)
+        if trade.note in seen_notes:
+            raise ValueError(f"duplicate trade note {trade.note!r} (row {trade.row})")
+        seen_notes.add(trade.note)
+    if not trades:
+        raise ValueError("no trades found in the report")
+    return trades, ignored_fx
+
+
+def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
+    """Build the positions required by the parsed trades."""
+    instruments: dict[str, Instrument] = {}
+    currencies: dict[str, set[str]] = {}
+    for trade in trades:
+        key = _normalize(trade.instrument.full_name)
+        instruments.setdefault(key, trade.instrument)
+        currencies.setdefault(key, set()).add(trade.currency)
+
+    specs: list[AssetSpec] = []
+    for key, instrument in instruments.items():
+        if instrument.category not in CATEGORY_TO_ASSET:
+            raise ValueError(f"unsupported instrument category {instrument.category!r}")
+        instrument_currencies = currencies[key]
+        if len(instrument_currencies) != 1:
+            raise ValueError(
+                f"instrument {instrument.full_name!r} has multiple trade currencies: "
+                f"{sorted(instrument_currencies)}"
+            )
+        asset_class_code, unit, metal_code = CATEGORY_TO_ASSET[instrument.category]
+        specs.append(
+            AssetSpec(
+                instrument_key=key,
+                name=instrument.name,
+                isin=instrument.isin,
+                asset_class_code=asset_class_code,
+                unit=unit,
+                currency=next(iter(instrument_currencies)),
+                metal_code=metal_code,
+                custodian=DEFAULT_CUSTODIAN,
+            )
+        )
+    return specs
+
+
+def _find_existing_asset(spec: AssetSpec, assets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if spec.isin:
+        for asset in assets:
+            if str(asset.get("isin") or "").upper() == spec.isin.upper():
+                return asset
+    for asset in assets:
+        if (
+            asset.get("name") == spec.name
+            and asset.get("custodian") == spec.custodian
+        ):
+            return asset
+    return None
+
+
+def _existing_prior_net_quantity(
+    existing_trades: list[dict[str, Any]],
+    asset_id: int,
+    before_date: date,
+) -> tuple[Decimal, bool]:
+    """Return the net quantity of existing trades before a date and whether any exist."""
+    net = Decimal("0")
+    found = False
+    for trade in existing_trades:
+        if int(trade.get("assetId") or 0) != asset_id:
+            continue
+        raw_date = trade.get("tradeDate")
+        try:
+            trade_date = date.fromisoformat(str(raw_date)[:10])
+        except ValueError:
+            continue
+        if trade_date >= before_date:
+            continue
+        found = True
+        quantity = Decimal(str(trade.get("quantity") or 0))
+        if trade.get("tradeType") == "BUY":
+            net += quantity
+        elif trade.get("tradeType") == "SELL":
+            net -= quantity
+    return net, found
+
+
+def _asset_payload(spec: AssetSpec, class_id: int) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "assetClassId": class_id,
+        "name": spec.name,
+        "unit": spec.unit,
+        "currency": spec.currency,
+        "custodian": spec.custodian,
+    }
+    if spec.isin:
+        payload["isin"] = spec.isin
+    if spec.metal_code:
+        payload["metalCode"] = spec.metal_code
+    return payload
+
+
+def _trade_payload(trade: ReportTrade, asset_id: int) -> dict[str, Any]:
+    return {
+        "assetId": asset_id,
+        "tradeType": trade.trade_type,
+        "tradeDate": trade.trade_datetime.date().isoformat(),
+        "quantity": _to_money(trade.quantity),
+        "price": _to_money(trade.price),
+        "fee": _to_money(trade.fee),
+        "currency": trade.currency,
+        "note": trade.note,
+    }
+
+
+def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
+    trades, ignored_fx = parse_report(input_path)
+    specs = build_asset_specs(trades)
+
+    print(f"Report: {input_path}")
+    opening_count = sum(1 for trade in trades if trade.source == "opening")
+    redemption_count = sum(1 for trade in trades if trade.source == "redemption")
+    transfer_count = sum(1 for trade in trades if trade.source == "transfer")
+    conversion_count = sum(1 for trade in trades if trade.source == "conversion")
+    print(
+        f"Trades to process: {len(trades)} (securities + GLDRUB_TOM gold; "
+        f"opening balance: {opening_count}, redemptions: {redemption_count}, "
+        f"transfers: {transfer_count}, conversions: {conversion_count})"
+    )
+    print(f"Ignored non-gold FX trades: {ignored_fx}")
+    print(f"Positions referenced by trades: {len(specs)}")
+
+    class_ids = {
+        str(item["code"]): int(item["id"])
+        for item in client.get_asset_classes()
+    }
+    assets = client.get_assets()
+    assets_before = list(assets)
+    existing_trades = client.get_trades()
+    existing_trade_notes = {
+        str(trade["note"])
+        for trade in existing_trades
+        if trade.get("note")
+    }
+    spec_by_key = {spec.instrument_key: spec for spec in specs}
+
+    asset_id_by_key: dict[str, int] = {}
+    created_assets = 0
+    reused_assets = 0
+    planned_assets = 0
+    for spec in specs:
+        class_id = class_ids.get(spec.asset_class_code)
+        if class_id is None:
+            raise RuntimeError(
+                f"asset class {spec.asset_class_code} is not configured in Eign"
+            )
+        existing = _find_existing_asset(spec, assets)
+        if existing is not None:
+            asset_id_by_key[spec.instrument_key] = int(existing["id"])
+            reused_assets += 1
+            print(
+                f"  asset exists: {spec.name} (id={existing['id']}, "
+                f"{spec.asset_class_code}, {spec.currency})"
+            )
+            continue
+        if dry_run:
+            planned_assets += 1
+            print(
+                f"  [dry-run] would create asset: {spec.name} "
+                f"({spec.asset_class_code}, {spec.unit}, {spec.currency}, "
+                f"isin={spec.isin}, custodian={spec.custodian})"
+            )
+            continue
+        try:
+            created = client.create_asset(_asset_payload(spec, class_id))
+        except EignApiError as exc:
+            if exc.status == 409:
+                assets = client.get_assets()
+                existing = _find_existing_asset(spec, assets)
+                if existing is None:
+                    raise
+                asset_id_by_key[spec.instrument_key] = int(existing["id"])
+                reused_assets += 1
+                continue
+            raise
+        asset_id_by_key[spec.instrument_key] = int(created["id"])
+        created_assets += 1
+        print(
+            f"  created asset: {spec.name} (id={created['id']}, "
+            f"{spec.asset_class_code}, {spec.currency})"
+        )
+
+    imported = 0
+    already_present = 0
+    skipped_openings = 0
+    skipped_conflicts: list[tuple[ReportTrade, str]] = []
+    for trade in trades:
+        if trade.note in existing_trade_notes:
+            already_present += 1
+            continue
+        if trade.source == "opening":
+            spec = spec_by_key.get(_normalize(trade.instrument.full_name))
+            existing_asset = (
+                _find_existing_asset(spec, assets_before) if spec is not None else None
+            )
+            if existing_asset is not None:
+                asset_id = int(existing_asset["id"])
+                prior_quantity, has_prior_history = _existing_prior_net_quantity(
+                    existing_trades, asset_id, trade.trade_datetime.date()
+                )
+                if has_prior_history:
+                    if (
+                        abs(prior_quantity - trade.quantity)
+                        <= OPENING_QUANTITY_TOLERANCE
+                    ):
+                        skipped_openings += 1
+                        print(
+                            f"  opening balance already in portfolio: "
+                            f"{existing_asset.get('name')} "
+                            f"(qty={_format_decimal(prior_quantity)})"
+                        )
+                        continue
+                    raise RuntimeError(
+                        f"opening balance for {trade.instrument.full_name!r} is "
+                        f"{_format_decimal(trade.quantity)}, but Eign holds "
+                        f"{_format_decimal(prior_quantity)} before "
+                        f"{trade.trade_datetime:%d.%m.%Y}; reconcile the position "
+                        f"before importing this report"
+                    )
+        if dry_run:
+            imported += 1
+            continue
+        instrument_key = _normalize(trade.instrument.full_name)
+        asset_id = asset_id_by_key.get(instrument_key)
+        if asset_id is None:
+            raise RuntimeError(
+                f"asset for {trade.instrument.full_name!r} was not created or found"
+            )
+        try:
+            client.create_trade(_trade_payload(trade, asset_id))
+        except EignApiError as exc:
+            if exc.status == 409:
+                skipped_conflicts.append((trade, exc.detail))
+                print(
+                    f"  skipped (409): row {trade.row} "
+                    f"{trade.trade_datetime:%Y-%m-%d} {trade.trade_type} "
+                    f"{_format_decimal(trade.quantity)} {trade.instrument.name}: "
+                    f"{exc.detail}"
+                )
+                continue
+            raise RuntimeError(
+                f"failed to register trade from row {trade.row} "
+                f"({trade.instrument.name}, {trade.trade_datetime:%Y-%m-%d %H:%M:%S}, "
+                f"{trade.trade_type}): {exc}"
+            ) from exc
+        imported += 1
+        existing_trade_notes.add(trade.note)
+
+    print()
+    if dry_run:
+        print("Dry run: no changes were made.")
+        print(f"Assets to create: {planned_assets}; existing assets: {reused_assets}")
+        print(
+            f"Trades to import: {imported}; already present: {already_present}; "
+            f"opening balances matched: {skipped_openings}"
+        )
+        return 0
+
+    print(f"Created assets: {created_assets}; existing assets reused: {reused_assets}")
+    print(
+        f"Imported trades: {imported}; already present: {already_present}; "
+        f"opening balances matched: {skipped_openings}; "
+        f"skipped with 409: {len(skipped_conflicts)}"
+    )
+    if skipped_conflicts:
+        print("Skipped trades (sell exceeds the held quantity):")
+        for trade, detail in skipped_conflicts:
+            print(
+                f"  row {trade.row} {trade.trade_datetime:%Y-%m-%d %H:%M:%S} "
+                f"{trade.trade_type} {_format_decimal(trade.quantity)} "
+                f"{trade.instrument.full_name}: {detail}"
+            )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Import VTB broker report trades into Eign via the HTTP API. "
+            "Securities trades and GLDRUB_TOM gold trades are imported; "
+            "duplicate trades are skipped by the VTB trade number in the note."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  python import_vtb_broker_report.py --input 2025.xlsx --dry-run\n"
+            "  python import_vtb_broker_report.py --input 2025.xlsx"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        required=True,
+        help="path to the VTB Excel report (required)",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.getenv("EIGN_API_URL") or DEFAULT_API_URL,
+        help="Eign API base URL (default: EIGN_API_URL or http://127.0.0.1:8080)",
+    )
+    parser.add_argument(
+        "--login",
+        default=os.getenv("EIGN_DEV_LOGIN") or os.getenv("EIGN_CLIENT_CN") or DEFAULT_LOGIN,
+        help="X-Client-CN identity passed to the API (default: EIGN_DEV_LOGIN or admin)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="parse the report and show planned changes without modifying Eign",
+    )
+    args = parser.parse_args(argv)
+    if not args.input.exists():
+        parser.error(f"input file not found: {args.input}")
+
+    client = EignClient(args.api_url, args.login)
+    return run_import(args.input, client, dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
