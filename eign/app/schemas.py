@@ -12,6 +12,10 @@ PlanStatusInput = Literal["planned", "cancelled"]
 AssetUnit = Literal["share", "bond", "unit", "RUB", "g", "oz"]
 PriceInstrumentType = Literal["ticker", "isin", "metal", "currency"]
 IncomeType = Literal["dividend", "coupon", "interest", "other"]
+SortDirection = Literal["asc", "desc"]
+AssetSortField = Literal["name", "assetClassCode", "quantity"]
+TradeSortField = Literal["tradeDate", "tradeType", "quantity", "price", "fee"]
+IncomeSortField = Literal["month", "incomeType"]
 
 CURRENCY_PATTERN = r"^[A-Z]{3}$"
 
@@ -108,6 +112,15 @@ class Asset(BaseModel):
     updatedAt: datetime = Field(description="Last modification timestamp.")
 
 
+class AssetPage(BaseModel):
+    """A page of positions."""
+
+    items: list[Asset] = Field(description="Positions on this page.")
+    total: int = Field(description="Total positions matching the filters.")
+    limit: int = Field(description="Requested page size.")
+    offset: int = Field(description="Offset of the first item in the result set.")
+
+
 class AssetCreate(BaseModel):
     """Payload for creating a position."""
 
@@ -163,6 +176,15 @@ class Trade(BaseModel):
     currency: str = Field(description="Trade currency.")
     note: str | None = Field(default=None, description="Free-form note.")
     createdAt: datetime = Field(description="Creation timestamp.")
+
+
+class TradePage(BaseModel):
+    """A page of trades."""
+
+    items: list[Trade] = Field(description="Trades on this page.")
+    total: int = Field(description="Total trades matching the filters.")
+    limit: int = Field(description="Requested page size.")
+    offset: int = Field(description="Offset of the first item in the result set.")
 
 
 class TradeCreate(BaseModel):
@@ -507,6 +529,15 @@ class IncomePlanFact(BaseModel):
     plannedAmount: float | None = Field(default=None, description="Planned amount.")
     actualAmount: float | None = Field(default=None, description="Actual amount received.")
     note: str | None = Field(default=None, description="Free-form note.")
+
+
+class IncomePage(BaseModel):
+    """A page of income plan/fact rows."""
+
+    items: list[IncomePlanFact] = Field(description="Income rows on this page.")
+    total: int = Field(description="Total income rows matching the filters.")
+    limit: int = Field(description="Requested page size.")
+    offset: int = Field(description="Offset of the first item in the result set.")
 
 
 class IncomeCreate(BaseModel):

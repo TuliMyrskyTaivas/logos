@@ -3,10 +3,18 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 
-import { ApiError, type Asset, type IncomePlanFact, type IncomeSummary } from "@/lib/types";
+import {
+  ApiError,
+  type Asset,
+  type IncomePlanFact,
+  type IncomeSortField,
+  type IncomeSummary,
+  type IncomeType,
+} from "@/lib/types";
 import { deleteResource } from "@/lib/client-api";
 import { formatMoney, formatPercent, formatSignedMoney } from "@/lib/format";
 import { toneOf } from "@/lib/metrics";
+import type { PageSize, SortDirection } from "@/lib/pagination";
 
 import { IncomeChart } from "@/components/income/income-chart";
 import { IncomeForm } from "@/components/income/income-form";
@@ -45,12 +53,30 @@ function yearOptions(selected: number): number[] {
 
 export function IncomeView({
   rows,
+  total,
   summary,
   assets,
+  page,
+  pageSize,
+  sizeFromUrl,
+  search,
+  incomeType,
+  assetIdFilter,
+  sortBy,
+  sortDir,
 }: {
-  rows: readonly IncomePlanFact[];
+  rows: IncomePlanFact[];
+  total: number;
   summary: IncomeSummary;
   assets: readonly Asset[];
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  search: string;
+  incomeType: "" | IncomeType;
+  assetIdFilter: string;
+  sortBy: IncomeSortField;
+  sortDir: SortDirection;
 }) {
   const router = useRouter();
   const [target, setTarget] = useState<FormTarget | null>(null);
@@ -177,9 +203,23 @@ export function IncomeView({
 
       <SectionCard
         title="Income rows"
-        description={`${rows.length} row${rows.length === 1 ? "" : "s"} in ${summary.year}`}
+        description={`${total} row${total === 1 ? "" : "s"} in ${summary.year}`}
       >
-        <IncomeTable rows={rows} assets={assets} onEdit={handleEdit} onDelete={handleDelete} />
+        <IncomeTable
+          rows={rows}
+          total={total}
+          assets={assets}
+          page={page}
+          pageSize={pageSize}
+          sizeFromUrl={sizeFromUrl}
+          search={search}
+          incomeType={incomeType}
+          assetIdFilter={assetIdFilter}
+          sortBy={sortBy}
+          sortDir={sortDir}
+          onEdit={handleEdit}
+          onDelete={handleDelete}
+        />
       </SectionCard>
 
       <Modal

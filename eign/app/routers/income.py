@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
@@ -16,11 +16,14 @@ from ..models import User as UserModel
 from ..reporting import income_monthly_totals
 from ..schemas import (
     IncomeCreate,
+    IncomePage,
     IncomePlanFact,
+    IncomeSortField,
     IncomeSummary,
     IncomeType,
     IncomeUpdate,
     MonthlyIncome,
+    SortDirection,
 )
 
 router = APIRouter(prefix="/income", tags=["income"])
@@ -109,28 +112,67 @@ def _ensure_unique(
         )
 
 
-@router.get("", response_model=list[IncomePlanFact], summary="List income plan/fact rows")
+@router.get("", response_model=list[IncomePlanFact] | IncomePage, summary="List income plan/fact rows")
 def list_income(
     assetId: int | None = None,
     year: int | None = None,
     incomeType: IncomeType | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    noAsset: bool = False,
+    sortBy: IncomeSortField | None = None,
+    sortDir: SortDirection = "asc",
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     user: UserModel = Depends(get_current_user),
     session: Session = Depends(get_frontend_db),
-) -> list[IncomePlanFact]:
-    """Return income rows, newest month first."""
-    stmt = (
-        select(IncomeModel)
-        .where(IncomeModel.owner_id == user.id)
-        .order_by(IncomeModel.month.desc(), IncomeModel.id.desc())
-    )
-    if assetId is not None:
-        stmt = stmt.where(IncomeModel.asset_id == assetId)
+) -> list[IncomePlanFact] | IncomePage:
+    """Return income rows with optional filtering, sorting and paging."""
+    conditions = [IncomeModel.owner_id == user.id]
+    if noAsset:
+        conditions.append(IncomeModel.asset_id.is_(None))
+    elif assetId is not None:
+        conditions.append(IncomeModel.asset_id == assetId)
     if year is not None:
-        stmt = stmt.where(
-            IncomeModel.month >= date(year, 1, 1), IncomeModel.month <= date(year, 12, 31)
-        )
+        conditions.append(IncomeModel.month >= date(year, 1, 1))
+        conditions.append(IncomeModel.month <= date(year, 12, 31))
     if incomeType is not None:
-        stmt = stmt.where(IncomeModel.income_type == incomeType)
+        conditions.append(IncomeModel.income_type == incomeType)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        conditions.append(
+            or_(
+                IncomeModel.note.ilike(pattern),
+                IncomeModel.income_type.ilike(pattern),
+                IncomeModel.currency.ilike(pattern),
+            )
+        )
+
+    stmt = select(IncomeModel).where(*conditions)
+    if sortBy is None:
+        stmt = stmt.order_by(IncomeModel.month.desc(), IncomeModel.id.desc())
+    else:
+        order_column = (
+            IncomeModel.month if sortBy == "month" else IncomeModel.income_type
+        )
+        if sortDir == "desc":
+            stmt = stmt.order_by(order_column.desc(), IncomeModel.id.desc())
+        else:
+            stmt = stmt.order_by(order_column.asc(), IncomeModel.id.asc())
+
+    if limit is not None:
+        total = session.execute(
+            select(func.count()).select_from(IncomeModel).where(*conditions)
+        ).scalar_one()
+        rows = session.execute(stmt.limit(limit).offset(offset)).scalars().all()
+        return IncomePage(
+            items=[_to_api(row) for row in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    if offset:
+        stmt = stmt.offset(offset)
     rows = session.execute(stmt).scalars().all()
     return [_to_api(row) for row in rows]
 

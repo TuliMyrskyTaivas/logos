@@ -1,18 +1,27 @@
 import { identityHeaders, type Identity } from "./identity";
+import type { SortDirection } from "./pagination";
 import {
   ApiError,
   errorDetail,
   type Asset,
   type AssetClassInfo,
+  type AssetPage,
+  type AssetSortField,
   type CurrentUser,
   type Goal,
   type GoalProgress,
+  type IncomePage,
   type IncomePlanFact,
+  type IncomeSortField,
   type IncomeSummary,
+  type IncomeType,
   type Performance,
   type PortfolioSummary,
   type Trade,
+  type TradePage,
   type TradePlan,
+  type TradeSortField,
+  type TradeType,
   type UserRecord,
 } from "./types";
 
@@ -20,6 +29,8 @@ export type {
   Asset,
   AssetClassInfo,
   AssetCreate,
+  AssetPage,
+  AssetSortField,
   AssetUnit,
   AssetUpdate,
   CurrentUser,
@@ -29,7 +40,9 @@ export type {
   GoalProgress,
   GoalUpdate,
   IncomeCreate,
+  IncomePage,
   IncomePlanFact,
+  IncomeSortField,
   IncomeSummary,
   IncomeType,
   IncomeUpdate,
@@ -43,9 +56,11 @@ export type {
   PortfolioSummary,
   Trade,
   TradeCreate,
+  TradePage,
   TradePlan,
   TradePlanCreate,
   TradePlanUpdate,
+  TradeSortField,
   TradeType,
   TradeUpdate,
   UserRecord,
@@ -90,12 +105,78 @@ export function fetchAssetClasses(identity: Identity): Promise<AssetClassInfo[]>
   return request<AssetClassInfo[]>(identity, "/asset-classes");
 }
 
+function queryString(
+  params: Record<string, string | number | boolean | null | undefined>,
+): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
 export function fetchAssets(identity: Identity): Promise<Asset[]> {
   return request<Asset[]>(identity, "/assets");
 }
 
+export type AssetsPageQuery = {
+  limit: number;
+  offset: number;
+  assetClassId?: number;
+  search?: string;
+  excludeZero?: boolean;
+  sortBy?: AssetSortField;
+  sortDir?: SortDirection;
+};
+
+export function fetchAssetsPage(
+  identity: Identity,
+  query: AssetsPageQuery,
+): Promise<AssetPage> {
+  return request<AssetPage>(identity, `/assets${queryString(query)}`);
+}
+
 export function fetchTrades(identity: Identity): Promise<Trade[]> {
   return request<Trade[]>(identity, "/trades");
+}
+
+export type TradesPageQuery = {
+  limit: number;
+  offset: number;
+  assetId?: number;
+  tradeType?: TradeType;
+  dateFrom?: string;
+  dateTo?: string;
+  sortBy?: TradeSortField;
+  sortDir?: SortDirection;
+};
+
+export function fetchTradesPage(
+  identity: Identity,
+  query: TradesPageQuery,
+): Promise<TradePage> {
+  return request<TradePage>(identity, `/trades${queryString(query)}`);
+}
+
+export type IncomePageQuery = {
+  limit: number;
+  offset: number;
+  year?: number;
+  assetId?: number;
+  noAsset?: boolean;
+  incomeType?: IncomeType;
+  search?: string;
+  sortBy?: IncomeSortField;
+  sortDir?: SortDirection;
+};
+
+export function fetchIncomePage(
+  identity: Identity,
+  query: IncomePageQuery,
+): Promise<IncomePage> {
+  return request<IncomePage>(identity, `/income${queryString(query)}`);
 }
 
 export function fetchIncomeRows(

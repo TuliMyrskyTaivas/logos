@@ -3,8 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 
-import { ApiError, type Asset, type Trade } from "@/lib/types";
+import { ApiError, type Asset, type Trade, type TradeSortField, type TradeType } from "@/lib/types";
 import { deleteResource } from "@/lib/client-api";
+import type { PageSize, SortDirection } from "@/lib/pagination";
 
 import { TradeForm } from "@/components/trades/trade-form";
 import { TradesTable } from "@/components/trades/trades-table";
@@ -16,10 +17,30 @@ type FormTarget = { kind: "create" } | { kind: "edit"; trade: Trade };
 
 export function TradesView({
   trades,
+  total,
   assets,
+  page,
+  pageSize,
+  sizeFromUrl,
+  assetId,
+  tradeType,
+  dateFrom,
+  dateTo,
+  sortBy,
+  sortDir,
 }: {
-  trades: readonly Trade[];
+  trades: Trade[];
+  total: number;
   assets: readonly Asset[];
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  assetId: string;
+  tradeType: "" | TradeType;
+  dateFrom: string;
+  dateTo: string;
+  sortBy: TradeSortField;
+  sortDir: SortDirection;
 }) {
   const router = useRouter();
   const [target, setTarget] = useState<FormTarget | null>(null);
@@ -59,7 +80,7 @@ export function TradesView({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Trades</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {trades.length} trade{trades.length === 1 ? "" : "s"}; every change recalculates the
+            {total} trade{total === 1 ? "" : "s"}; every change recalculates the
             position at the weighted average cost.
           </p>
         </div>
@@ -80,7 +101,17 @@ export function TradesView({
 
       <TradesTable
         trades={trades}
+        total={total}
         assets={assets}
+        page={page}
+        pageSize={pageSize}
+        sizeFromUrl={sizeFromUrl}
+        assetId={assetId}
+        tradeType={tradeType}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        sortBy={sortBy}
+        sortDir={sortDir}
         onEdit={handleEdit}
         onDelete={handleDelete}
       />

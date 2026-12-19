@@ -4,19 +4,19 @@ import {
   createColumnHelper,
   flexRender,
   getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
   useReactTable,
-  type FilterFn,
   type SortingState,
 } from "@tanstack/react-table";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import type { Asset, AssetClassInfo } from "@/lib/types";
+import type { Asset, AssetClassInfo, AssetSortField } from "@/lib/types";
 import { formatMoney, formatQuantity } from "@/lib/format";
+import type { PageSize, SortDirection } from "@/lib/pagination";
+import { useTableQuery } from "@/lib/use-table-query";
 
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/field";
+import { PaginationControls } from "@/components/ui/pagination";
 import {
   Table,
   TableBody,
@@ -28,37 +28,53 @@ import {
 
 const columnHelper = createColumnHelper<Asset>();
 
-const matchesSearch: FilterFn<Asset> = (row, _columnId, filterValue: unknown) => {
-  const query = String(filterValue ?? "").trim().toLowerCase();
-  if (!query) return true;
-  const asset = row.original;
-  return [asset.name, asset.ticker, asset.isin, asset.assetClassCode, asset.custodian]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(query);
-};
-
 export function AssetsTable({
   assets,
+  total,
   classes,
   lockedAssetIds,
+  page,
+  pageSize,
+  sizeFromUrl,
+  search,
+  classId,
+  sortBy,
+  sortDir,
   onEdit,
   onDelete,
 }: {
-  assets: readonly Asset[];
+  assets: Asset[];
+  total: number;
   classes: readonly AssetClassInfo[];
   lockedAssetIds: ReadonlySet<number>;
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  search: string;
+  classId: string;
+  sortBy: AssetSortField;
+  sortDir: SortDirection;
   onEdit: (asset: Asset) => void;
   onDelete: (asset: Asset) => void;
 }) {
-  const [sorting, setSorting] = useState<SortingState>([{ id: "name", desc: false }]);
-  const [search, setSearch] = useState("");
-  const [classCode, setClassCode] = useState("");
+  const replaceQuery = useTableQuery();
+  const [searchInput, setSearchInput] = useState(search);
 
-  const data = useMemo(
-    () => assets.filter((asset) => (classCode ? asset.assetClassCode === classCode : true)),
-    [assets, classCode],
+  useEffect(() => {
+    setSearchInput(search);
+  }, [search]);
+
+  useEffect(() => {
+    if (searchInput === search) return;
+    const timer = window.setTimeout(() => {
+      replaceQuery({ search: searchInput.trim() || null, page: null });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [replaceQuery, search, searchInput]);
+
+  const sorting: SortingState = useMemo(
+    () => [{ id: sortBy, desc: sortDir === "desc" }],
+    [sortBy, sortDir],
   );
 
   const columns = useMemo(
@@ -130,25 +146,27 @@ export function AssetsTable({
   );
 
   const table = useReactTable({
-    // TanStack memoises the row model on the identity of `data`: a fresh copy
-    // on every render re-creates it, re-triggers its page-index auto-reset and
-    // loops forever. Always pass the memoised array itself.
-    data,
+    // The array is rendered as-is: TanStack memoises the row model by identity.
+    data: assets,
     columns,
-    state: { sorting, globalFilter: search },
-    onSortingChange: setSorting,
-    onGlobalFilterChange: setSearch,
-    globalFilterFn: matchesSearch,
+    state: { sorting },
+    manualSorting: true,
+    enableSortingRemoval: false,
+    onSortingChange: (updater) => {
+      const next = typeof updater === "function" ? updater(sorting) : updater;
+      const first = next[0];
+      if (!first) return;
+      replaceQuery({
+        sort: first.id,
+        dir: first.desc ? "desc" : "asc",
+        page: null,
+      });
+    },
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
     autoResetPageIndex: false,
   });
 
-  const classCodes = useMemo(() => {
-    const used = new Set(assets.map((asset) => asset.assetClassCode));
-    return classes.filter((item) => used.has(item.code));
-  }, [assets, classes]);
+  const hasFilters = search.length > 0 || classId.length > 0;
 
   return (
     <div className="space-y-3">
@@ -156,17 +174,22 @@ export function AssetsTable({
         <label className="flex-1 basis-56 space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Search</span>
           <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
             placeholder="Name, ticker, ISIN, custodian…"
           />
         </label>
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Class</span>
-          <Select value={classCode} onChange={(event) => setClassCode(event.target.value)}>
+          <Select
+            value={classId}
+            onChange={(event) =>
+              replaceQuery({ classId: event.target.value || null, page: null })
+            }
+          >
             <option value="">All classes</option>
-            {classCodes.map((item) => (
-              <option key={item.id} value={item.code}>
+            {classes.map((item) => (
+              <option key={item.id} value={item.id}>
                 {item.code}
               </option>
             ))}
@@ -176,9 +199,11 @@ export function AssetsTable({
 
       {table.getRowModel().rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card px-4 py-6 text-sm text-muted-foreground">
-          {assets.length === 0
-            ? "No positions yet. Create the first one to start tracking the portfolio."
-            : "Nothing matches the current filters."}
+          {total === 0
+            ? hasFilters
+              ? "Nothing matches the current filters."
+              : "No positions yet. Create the first one to start tracking the portfolio."
+            : "No positions on this page."}
         </p>
       ) : (
         <Table>
@@ -236,6 +261,14 @@ export function AssetsTable({
           Quantity and average price are derived from trades for positions that already have them.
         </p>
       ) : null}
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        storageKey="eign.positions.pageSize"
+        sizeFromUrl={sizeFromUrl}
+      />
     </div>
   );
 }

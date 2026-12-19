@@ -133,7 +133,7 @@ export interface paths {
         };
         /**
          * List positions
-         * @description Return the current user's positions, optionally filtered by class.
+         * @description Return the current user's positions with optional filtering, sorting and paging.
          */
         get: operations["list_assets_assets_get"];
         put?: never;
@@ -188,7 +188,7 @@ export interface paths {
         };
         /**
          * List trades
-         * @description Return the current user's trades, newest first.
+         * @description Return the current user's trades with optional filtering, sorting and paging.
          */
         get: operations["list_trades_trades_get"];
         put?: never;
@@ -434,7 +434,7 @@ export interface paths {
         };
         /**
          * List income plan/fact rows
-         * @description Return income rows, newest month first.
+         * @description Return income rows with optional filtering, sorting and paging.
          */
         get: operations["list_income_income_get"];
         put?: never;
@@ -670,6 +670,32 @@ export interface components {
              * @description Broker or storage.
              */
             custodian?: string | null;
+        };
+        /**
+         * AssetPage
+         * @description A page of positions.
+         */
+        AssetPage: {
+            /**
+             * Items
+             * @description Positions on this page.
+             */
+            items: components["schemas"]["Asset"][];
+            /**
+             * Total
+             * @description Total positions matching the filters.
+             */
+            total: number;
+            /**
+             * Limit
+             * @description Requested page size.
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description Offset of the first item in the result set.
+             */
+            offset: number;
         };
         /**
          * AssetUpdate
@@ -943,6 +969,32 @@ export interface components {
             actualAmount?: number | null;
             /** Note */
             note?: string | null;
+        };
+        /**
+         * IncomePage
+         * @description A page of income plan/fact rows.
+         */
+        IncomePage: {
+            /**
+             * Items
+             * @description Income rows on this page.
+             */
+            items: components["schemas"]["IncomePlanFact"][];
+            /**
+             * Total
+             * @description Total income rows matching the filters.
+             */
+            total: number;
+            /**
+             * Limit
+             * @description Requested page size.
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description Offset of the first item in the result set.
+             */
+            offset: number;
         };
         /**
          * IncomePlanFact
@@ -1558,6 +1610,32 @@ export interface components {
             note?: string | null;
         };
         /**
+         * TradePage
+         * @description A page of trades.
+         */
+        TradePage: {
+            /**
+             * Items
+             * @description Trades on this page.
+             */
+            items: components["schemas"]["Trade"][];
+            /**
+             * Total
+             * @description Total trades matching the filters.
+             */
+            total: number;
+            /**
+             * Limit
+             * @description Requested page size.
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description Offset of the first item in the result set.
+             */
+            offset: number;
+        };
+        /**
          * TradePlan
          * @description A planned purchase or sale for a month.
          */
@@ -2103,6 +2181,12 @@ export interface operations {
         parameters: {
             query?: {
                 assetClassId?: number | null;
+                search?: string | null;
+                excludeZero?: boolean;
+                sortBy?: ("name" | "assetClassCode" | "quantity") | null;
+                sortDir?: "asc" | "desc";
+                limit?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -2116,7 +2200,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Asset"][];
+                    "application/json": components["schemas"]["Asset"][] | components["schemas"]["AssetPage"];
                 };
             };
             /** @description Validation Error */
@@ -2265,6 +2349,10 @@ export interface operations {
                 tradeType?: ("BUY" | "SELL") | null;
                 dateFrom?: string | null;
                 dateTo?: string | null;
+                sortBy?: ("tradeDate" | "tradeType" | "quantity" | "price" | "fee") | null;
+                sortDir?: "asc" | "desc";
+                limit?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -2278,7 +2366,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Trade"][];
+                    "application/json": components["schemas"]["Trade"][] | components["schemas"]["TradePage"];
                 };
             };
             /** @description Validation Error */
@@ -2739,6 +2827,12 @@ export interface operations {
                 assetId?: number | null;
                 year?: number | null;
                 incomeType?: ("dividend" | "coupon" | "interest" | "other") | null;
+                search?: string | null;
+                noAsset?: boolean;
+                sortBy?: ("month" | "incomeType") | null;
+                sortDir?: "asc" | "desc";
+                limit?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -2752,7 +2846,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IncomePlanFact"][];
+                    "application/json": components["schemas"]["IncomePlanFact"][] | components["schemas"]["IncomePage"];
                 };
             };
             /** @description Validation Error */

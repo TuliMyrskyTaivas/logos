@@ -193,3 +193,60 @@ def test_income_is_included_in_performance(
     assert body["contributions"] == 0.0
     assert body["twr"] == 0.1
     assert body["simpleReturn"] == 0.1
+
+def test_income_can_be_paged_filtered_and_sorted(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    _income(
+        client,
+        admin,
+        assetId=asset["id"],
+        month="2026-01-10",
+        incomeType="dividend",
+        plannedAmount=100,
+        note="alpha",
+    )
+    _income(
+        client,
+        admin,
+        assetId=asset["id"],
+        month="2026-02-10",
+        incomeType="coupon",
+        plannedAmount=200,
+        note="beta",
+    )
+    _income(
+        client,
+        admin,
+        month="2026-03-10",
+        incomeType="other",
+        plannedAmount=300,
+        note="portfolio",
+    )
+
+    page = client.get(
+        "/income",
+        headers=admin,
+        params={"limit": 2, "offset": 1, "sortBy": "month", "sortDir": "asc"},
+    )
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 3
+    assert body["limit"] == 2
+    assert body["offset"] == 1
+    assert [row["month"] for row in body["items"]] == ["2026-02-01", "2026-03-01"]
+
+    no_asset = client.get(
+        "/income", headers=admin, params={"limit": 10, "offset": 0, "noAsset": "true"}
+    ).json()
+    assert no_asset["total"] == 1
+    assert no_asset["items"][0]["assetId"] is None
+
+    searched = client.get(
+        "/income", headers=admin, params={"limit": 10, "offset": 0, "search": "beta"}
+    ).json()
+    assert searched["total"] == 1
+    assert searched["items"][0]["note"] == "beta"

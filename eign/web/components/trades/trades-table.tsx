@@ -4,18 +4,20 @@ import {
   createColumnHelper,
   flexRender,
   getCoreRowModel,
-  getSortedRowModel,
   useReactTable,
   type SortingState,
 } from "@tanstack/react-table";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
-import type { Asset, Trade, TradeType } from "@/lib/types";
+import type { Asset, Trade, TradeSortField, TradeType } from "@/lib/types";
 import { formatDate, formatMoney, formatQuantity } from "@/lib/format";
+import type { PageSize, SortDirection } from "@/lib/pagination";
+import { useTableQuery } from "@/lib/use-table-query";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/field";
+import { PaginationControls } from "@/components/ui/pagination";
 import {
   Table,
   TableBody,
@@ -29,36 +31,44 @@ const columnHelper = createColumnHelper<Trade>();
 
 export function TradesTable({
   trades,
+  total,
   assets,
+  page,
+  pageSize,
+  sizeFromUrl,
+  assetId,
+  tradeType,
+  dateFrom,
+  dateTo,
+  sortBy,
+  sortDir,
   onEdit,
   onDelete,
 }: {
-  trades: readonly Trade[];
+  trades: Trade[];
+  total: number;
   assets: readonly Asset[];
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  assetId: string;
+  tradeType: "" | TradeType;
+  dateFrom: string;
+  dateTo: string;
+  sortBy: TradeSortField;
+  sortDir: SortDirection;
   onEdit: (trade: Trade) => void;
   onDelete: (trade: Trade) => void;
 }) {
-  const [sorting, setSorting] = useState<SortingState>([{ id: "tradeDate", desc: true }]);
-  const [assetFilter, setAssetFilter] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"" | TradeType>("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const replaceQuery = useTableQuery();
+  const sorting: SortingState = useMemo(
+    () => [{ id: sortBy, desc: sortDir === "desc" }],
+    [sortBy, sortDir],
+  );
 
   const assetsById = useMemo(
     () => new Map(assets.map((asset) => [asset.id, asset])),
     [assets],
-  );
-
-  const data = useMemo(
-    () =>
-      trades.filter((trade) => {
-        if (assetFilter && String(trade.assetId) !== assetFilter) return false;
-        if (typeFilter && trade.tradeType !== typeFilter) return false;
-        if (dateFrom && trade.tradeDate < dateFrom) return false;
-        if (dateTo && trade.tradeDate > dateTo) return false;
-        return true;
-      }),
-    [trades, assetFilter, typeFilter, dateFrom, dateTo],
   );
 
   const columns = useMemo(
@@ -150,23 +160,43 @@ export function TradesTable({
   );
 
   const table = useReactTable({
-    // See AssetsTable: the array must keep its identity between renders,
-    // otherwise the page-index auto-reset loops.
-    data,
+    // The array is rendered as-is: TanStack memoises the row model by identity.
+    data: trades,
     columns,
     state: { sorting },
-    onSortingChange: setSorting,
+    manualSorting: true,
+    enableSortingRemoval: false,
+    onSortingChange: (updater) => {
+      const next = typeof updater === "function" ? updater(sorting) : updater;
+      const first = next[0];
+      if (!first) return;
+      replaceQuery({
+        sort: first.id,
+        dir: first.desc ? "desc" : "asc",
+        page: null,
+      });
+    },
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
     autoResetPageIndex: false,
   });
+
+  const hasFilters =
+    assetId.length > 0 ||
+    tradeType.length > 0 ||
+    dateFrom.length > 0 ||
+    dateTo.length > 0;
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-3">
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Position</span>
-          <Select value={assetFilter} onChange={(event) => setAssetFilter(event.target.value)}>
+          <Select
+            value={assetId}
+            onChange={(event) =>
+              replaceQuery({ assetId: event.target.value || null, page: null })
+            }
+          >
             <option value="">All positions</option>
             {assets.map((asset) => (
               <option key={asset.id} value={asset.id}>
@@ -178,8 +208,10 @@ export function TradesTable({
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Direction</span>
           <Select
-            value={typeFilter}
-            onChange={(event) => setTypeFilter(event.target.value as "" | TradeType)}
+            value={tradeType}
+            onChange={(event) =>
+              replaceQuery({ type: event.target.value || null, page: null })
+            }
           >
             <option value="">All</option>
             <option value="BUY">BUY</option>
@@ -188,19 +220,33 @@ export function TradesTable({
         </label>
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">From</span>
-          <Input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
+          <Input
+            type="date"
+            value={dateFrom}
+            onChange={(event) =>
+              replaceQuery({ from: event.target.value || null, page: null })
+            }
+          />
         </label>
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">To</span>
-          <Input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
+          <Input
+            type="date"
+            value={dateTo}
+            onChange={(event) =>
+              replaceQuery({ to: event.target.value || null, page: null })
+            }
+          />
         </label>
       </div>
 
       {table.getRowModel().rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card px-4 py-6 text-sm text-muted-foreground">
-          {trades.length === 0
-            ? "No trades yet. Register the first one to build the position history."
-            : "Nothing matches the current filters."}
+          {total === 0
+            ? hasFilters
+              ? "Nothing matches the current filters."
+              : "No trades yet. Register the first one to build the position history."
+            : "No trades on this page."}
         </p>
       ) : (
         <Table>
@@ -252,6 +298,14 @@ export function TradesTable({
           </TableBody>
         </Table>
       )}
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        storageKey="eign.trades.pageSize"
+        sizeFromUrl={sizeFromUrl}
+      />
     </div>
   );
 }

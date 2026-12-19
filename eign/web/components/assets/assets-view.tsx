@@ -3,8 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 
-import { ApiError, type Asset, type AssetClassInfo } from "@/lib/types";
+import { ApiError, type Asset, type AssetClassInfo, type AssetSortField } from "@/lib/types";
 import { deleteResource } from "@/lib/client-api";
+import type { PageSize, SortDirection } from "@/lib/pagination";
 
 import { AssetForm } from "@/components/assets/asset-form";
 import { AssetsTable } from "@/components/assets/assets-table";
@@ -16,12 +17,28 @@ type FormTarget = { kind: "create" } | { kind: "edit"; asset: Asset };
 
 export function AssetsView({
   assets,
+  total,
   classes,
   lockedAssetIds,
+  page,
+  pageSize,
+  sizeFromUrl,
+  search,
+  classId,
+  sortBy,
+  sortDir,
 }: {
-  assets: readonly Asset[];
+  assets: Asset[];
+  total: number;
   classes: readonly AssetClassInfo[];
   lockedAssetIds: readonly number[];
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  search: string;
+  classId: string;
+  sortBy: AssetSortField;
+  sortDir: SortDirection;
 }) {
   const router = useRouter();
   const [target, setTarget] = useState<FormTarget | null>(null);
@@ -63,7 +80,7 @@ export function AssetsView({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Positions</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {assets.length} position{assets.length === 1 ? "" : "s"}; quantity and average price follow
+            {total} position{total === 1 ? "" : "s"}; quantity and average price follow
             the registered trades.
           </p>
         </div>
@@ -74,8 +91,16 @@ export function AssetsView({
 
       <AssetsTable
         assets={assets}
+        total={total}
         classes={classes}
         lockedAssetIds={locked}
+        page={page}
+        pageSize={pageSize}
+        sizeFromUrl={sizeFromUrl}
+        search={search}
+        classId={classId}
+        sortBy={sortBy}
+        sortDir={sortDir}
         onEdit={handleEdit}
         onDelete={handleDelete}
       />

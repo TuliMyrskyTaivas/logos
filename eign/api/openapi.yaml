@@ -188,7 +188,7 @@ paths:
       tags:
       - assets
       summary: List positions
-      description: Return the current user's positions, optionally filtered by class.
+      description: Return the current user's positions with optional filtering, sorting and paging.
       operationId: list_assets_assets_get
       parameters:
       - name: assetClassId
@@ -199,15 +199,73 @@ paths:
           - type: integer
           - type: 'null'
           title: Assetclassid
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      - name: excludeZero
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Excludezero
+      - name: sortBy
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - name
+            - assetClassCode
+            - quantity
+            type: string
+          - type: 'null'
+          title: Sortby
+      - name: sortDir
+        in: query
+        required: false
+        schema:
+          enum:
+          - asc
+          - desc
+          type: string
+          default: asc
+          title: Sortdir
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 1000
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Asset'
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/Asset'
+                - $ref: '#/components/schemas/AssetPage'
                 title: Response List Assets Assets Get
         '422':
           description: Validation Error
@@ -331,7 +389,7 @@ paths:
       tags:
       - trades
       summary: List trades
-      description: Return the current user's trades, newest first.
+      description: Return the current user's trades with optional filtering, sorting and paging.
       operationId: list_trades_trades_get
       parameters:
       - name: assetId
@@ -371,15 +429,59 @@ paths:
             format: date
           - type: 'null'
           title: Dateto
+      - name: sortBy
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - tradeDate
+            - tradeType
+            - quantity
+            - price
+            - fee
+            type: string
+          - type: 'null'
+          title: Sortby
+      - name: sortDir
+        in: query
+        required: false
+        schema:
+          enum:
+          - asc
+          - desc
+          type: string
+          default: asc
+          title: Sortdir
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 1000
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Trade'
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/Trade'
+                - $ref: '#/components/schemas/TradePage'
                 title: Response List Trades Trades Get
         '422':
           description: Validation Error
@@ -832,7 +934,7 @@ paths:
       tags:
       - income
       summary: List income plan/fact rows
-      description: Return income rows, newest month first.
+      description: Return income rows with optional filtering, sorting and paging.
       operationId: list_income_income_get
       parameters:
       - name: assetId
@@ -864,15 +966,72 @@ paths:
             type: string
           - type: 'null'
           title: Incometype
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      - name: noAsset
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Noasset
+      - name: sortBy
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - month
+            - incomeType
+            type: string
+          - type: 'null'
+          title: Sortby
+      - name: sortDir
+        in: query
+        required: false
+        schema:
+          enum:
+          - asc
+          - desc
+          type: string
+          default: asc
+          title: Sortdir
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 1000
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/IncomePlanFact'
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/IncomePlanFact'
+                - $ref: '#/components/schemas/IncomePage'
                 title: Response List Income Income Get
         '422':
           description: Validation Error
@@ -1199,6 +1358,34 @@ components:
       - unit
       title: AssetCreate
       description: Payload for creating a position.
+    AssetPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/Asset'
+          type: array
+          title: Items
+          description: Positions on this page.
+        total:
+          type: integer
+          title: Total
+          description: Total positions matching the filters.
+        limit:
+          type: integer
+          title: Limit
+          description: Requested page size.
+        offset:
+          type: integer
+          title: Offset
+          description: Offset of the first item in the result set.
+      type: object
+      required:
+      - items
+      - total
+      - limit
+      - offset
+      title: AssetPage
+      description: A page of positions.
     AssetUpdate:
       properties:
         assetClassId:
@@ -1567,6 +1754,34 @@ components:
       - incomeType
       title: IncomeCreate
       description: Payload for adding a planned/actual income row.
+    IncomePage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/IncomePlanFact'
+          type: array
+          title: Items
+          description: Income rows on this page.
+        total:
+          type: integer
+          title: Total
+          description: Total income rows matching the filters.
+        limit:
+          type: integer
+          title: Limit
+          description: Requested page size.
+        offset:
+          type: integer
+          title: Offset
+          description: Offset of the first item in the result set.
+      type: object
+      required:
+      - items
+      - total
+      - limit
+      - offset
+      title: IncomePage
+      description: A page of income plan/fact rows.
     IncomePlanFact:
       properties:
         id:
@@ -2272,6 +2487,34 @@ components:
       - price
       title: TradeCreate
       description: Payload for registering a trade.
+    TradePage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/Trade'
+          type: array
+          title: Items
+          description: Trades on this page.
+        total:
+          type: integer
+          title: Total
+          description: Total trades matching the filters.
+        limit:
+          type: integer
+          title: Limit
+          description: Requested page size.
+        offset:
+          type: integer
+          title: Offset
+          description: Offset of the first item in the result set.
+      type: object
+      required:
+      - items
+      - total
+      - limit
+      - offset
+      title: TradePage
+      description: A page of trades.
     TradePlan:
       properties:
         id:

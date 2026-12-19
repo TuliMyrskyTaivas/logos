@@ -311,3 +311,48 @@ def test_trades_are_isolated_between_users(
     assert client.delete(
         f"/trades/{trade.json()['id']}", headers=bob
     ).status_code == 404
+
+def test_trades_can_be_paged_filtered_and_sorted(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="SBER")
+    _trade(client, admin, asset["id"], quantity=10, price=100, fee=1, trade_date="2025-01-10")
+    _trade(client, admin, asset["id"], quantity=5, price=200, fee=2, trade_date="2025-02-10")
+    _trade(client, admin, asset["id"], quantity=8, price=150, fee=3, trade_date="2025-03-10")
+    _trade(
+        client,
+        admin,
+        asset["id"],
+        trade_type="SELL",
+        quantity=3,
+        price=300,
+        fee=4,
+        trade_date="2025-04-10",
+    )
+
+    page = client.get(
+        "/trades",
+        headers=admin,
+        params={
+            "limit": 2,
+            "offset": 0,
+            "sortBy": "price",
+            "sortDir": "desc",
+        },
+    )
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 4
+    assert body["limit"] == 2
+    assert body["offset"] == 0
+    assert [trade["price"] for trade in body["items"]] == [300.0, 200.0]
+
+    sells = client.get(
+        "/trades", headers=admin, params={"limit": 10, "offset": 0, "tradeType": "SELL"}
+    ).json()
+    assert sells["total"] == 1
+    assert sells["items"][0]["tradeType"] == "SELL"
+
+    legacy = client.get("/trades", headers=admin).json()
+    assert isinstance(legacy, list)
+    assert len(legacy) == 4

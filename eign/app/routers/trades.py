@@ -4,8 +4,8 @@ from datetime import date
 from decimal import Decimal
 from typing import cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
@@ -13,7 +13,15 @@ from ..database import get_frontend_db
 from ..models import Asset as AssetModel
 from ..models import Trade as TradeModel
 from ..models import User as UserModel
-from ..schemas import Trade, TradeCreate, TradeType, TradeUpdate
+from ..schemas import (
+    SortDirection,
+    Trade,
+    TradeCreate,
+    TradePage,
+    TradeSortField,
+    TradeType,
+    TradeUpdate,
+)
 
 router = APIRouter(prefix="/trades", tags=["trades"])
 
@@ -118,29 +126,63 @@ def _resolve_currency(asset: AssetModel, currency: str | None) -> str:
     return currency
 
 
-@router.get("", response_model=list[Trade], summary="List trades")
+@router.get("", response_model=list[Trade] | TradePage, summary="List trades")
 def list_trades(
     assetId: int | None = None,
     tradeType: TradeType | None = None,
     dateFrom: date | None = None,
     dateTo: date | None = None,
+    sortBy: TradeSortField | None = None,
+    sortDir: SortDirection = "asc",
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     user: UserModel = Depends(get_current_user),
     session: Session = Depends(get_frontend_db),
-) -> list[Trade]:
-    """Return the current user's trades, newest first."""
-    stmt = (
-        select(TradeModel)
-        .where(TradeModel.owner_id == user.id)
-        .order_by(TradeModel.trade_date.desc(), TradeModel.id.desc())
-    )
+) -> list[Trade] | TradePage:
+    """Return the current user's trades with optional filtering, sorting and paging."""
+    conditions = [TradeModel.owner_id == user.id]
     if assetId is not None:
-        stmt = stmt.where(TradeModel.asset_id == assetId)
+        conditions.append(TradeModel.asset_id == assetId)
     if tradeType is not None:
-        stmt = stmt.where(TradeModel.trade_type == tradeType)
+        conditions.append(TradeModel.trade_type == tradeType)
     if dateFrom is not None:
-        stmt = stmt.where(TradeModel.trade_date >= dateFrom)
+        conditions.append(TradeModel.trade_date >= dateFrom)
     if dateTo is not None:
-        stmt = stmt.where(TradeModel.trade_date <= dateTo)
+        conditions.append(TradeModel.trade_date <= dateTo)
+
+    stmt = select(TradeModel).where(*conditions)
+    if sortBy is None:
+        stmt = stmt.order_by(TradeModel.trade_date.desc(), TradeModel.id.desc())
+    else:
+        if sortBy == "tradeDate":
+            order_column = TradeModel.trade_date
+        elif sortBy == "tradeType":
+            order_column = TradeModel.trade_type
+        elif sortBy == "quantity":
+            order_column = TradeModel.quantity
+        elif sortBy == "price":
+            order_column = TradeModel.price
+        else:
+            order_column = TradeModel.fee
+        if sortDir == "desc":
+            stmt = stmt.order_by(order_column.desc(), TradeModel.id.desc())
+        else:
+            stmt = stmt.order_by(order_column.asc(), TradeModel.id.asc())
+
+    if limit is not None:
+        total = session.execute(
+            select(func.count()).select_from(TradeModel).where(*conditions)
+        ).scalar_one()
+        trades = session.execute(stmt.limit(limit).offset(offset)).scalars().all()
+        return TradePage(
+            items=[to_api_trade(trade) for trade in trades],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    if offset:
+        stmt = stmt.offset(offset)
     trades = session.execute(stmt).scalars().all()
     return [to_api_trade(trade) for trade in trades]
 

@@ -191,3 +191,65 @@ def test_positions_are_isolated_between_users(
         ).status_code
         == 404
     )
+
+def test_positions_can_be_paged_filtered_and_sorted(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset_factory(name="Beta", quantity=5)
+    asset_factory(name="Alpha", quantity=20)
+    asset_factory(name="Zero", quantity=0)
+    asset_factory(name="Bond", assetClassId=2, unit="bond", quantity=10)
+
+    page = client.get(
+        "/assets",
+        headers=admin,
+        params={
+            "limit": 2,
+            "offset": 1,
+            "sortBy": "name",
+            "sortDir": "asc",
+            "excludeZero": "true",
+        },
+    )
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 3
+    assert body["limit"] == 2
+    assert body["offset"] == 1
+    assert [asset["name"] for asset in body["items"]] == ["Beta", "Bond"]
+
+    by_quantity = client.get(
+        "/assets",
+        headers=admin,
+        params={
+            "limit": 10,
+            "offset": 0,
+            "sortBy": "quantity",
+            "sortDir": "desc",
+            "excludeZero": "true",
+        },
+    ).json()
+    assert [asset["name"] for asset in by_quantity["items"]] == ["Alpha", "Bond", "Beta"]
+
+    by_class = client.get(
+        "/assets",
+        headers=admin,
+        params={
+            "limit": 10,
+            "offset": 0,
+            "sortBy": "assetClassCode",
+            "sortDir": "asc",
+            "excludeZero": "true",
+        },
+    ).json()
+    assert [asset["assetClassCode"] for asset in by_class["items"]] == [
+        "BOND",
+        "EQUITY",
+        "EQUITY",
+    ]
+
+    searched = client.get(
+        "/assets", headers=admin, params={"limit": 10, "offset": 0, "search": "alpha"}
+    ).json()
+    assert searched["total"] == 1
+    assert searched["items"][0]["name"] == "Alpha"

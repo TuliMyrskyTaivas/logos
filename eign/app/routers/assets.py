@@ -3,8 +3,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from ..auth import get_current_user
@@ -13,7 +13,15 @@ from ..models import Asset as AssetModel
 from ..models import AssetClass as AssetClassModel
 from ..models import Trade as TradeModel
 from ..models import User as UserModel
-from ..schemas import Asset, AssetCreate, AssetUnit, AssetUpdate
+from ..schemas import (
+    Asset,
+    AssetCreate,
+    AssetPage,
+    AssetSortField,
+    AssetUnit,
+    AssetUpdate,
+    SortDirection,
+)
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
@@ -114,21 +122,70 @@ def _ensure_unique_asset(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
-@router.get("", response_model=list[Asset], summary="List positions")
+@router.get("", response_model=list[Asset] | AssetPage, summary="List positions")
 def list_assets(
     assetClassId: int | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    excludeZero: bool = False,
+    sortBy: AssetSortField | None = None,
+    sortDir: SortDirection = "asc",
+    limit: int | None = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     user: UserModel = Depends(get_current_user),
     session: Session = Depends(get_frontend_db),
-) -> list[Asset]:
-    """Return the current user's positions, optionally filtered by class."""
+) -> list[Asset] | AssetPage:
+    """Return the current user's positions with optional filtering, sorting and paging."""
+    conditions = [AssetModel.owner_id == user.id]
+    if assetClassId is not None:
+        conditions.append(AssetModel.asset_class_id == assetClassId)
+    if excludeZero:
+        conditions.append(AssetModel.quantity > 0)
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        conditions.append(
+            or_(
+                AssetModel.name.ilike(pattern),
+                AssetModel.ticker.ilike(pattern),
+                AssetModel.isin.ilike(pattern),
+                AssetModel.custodian.ilike(pattern),
+                AssetModel.asset_class.has(AssetClassModel.code.ilike(pattern)),
+            )
+        )
+
     stmt = (
         select(AssetModel)
         .options(joinedload(AssetModel.asset_class))
-        .where(AssetModel.owner_id == user.id)
-        .order_by(AssetModel.id)
+        .where(*conditions)
     )
-    if assetClassId is not None:
-        stmt = stmt.where(AssetModel.asset_class_id == assetClassId)
+    if sortBy is None:
+        stmt = stmt.order_by(AssetModel.id)
+    else:
+        if sortBy == "assetClassCode":
+            stmt = stmt.join(AssetModel.asset_class)
+            order_column = func.lower(AssetClassModel.code)
+        elif sortBy == "name":
+            order_column = func.lower(AssetModel.name)
+        else:
+            order_column = AssetModel.quantity
+        if sortDir == "desc":
+            stmt = stmt.order_by(order_column.desc(), AssetModel.id.desc())
+        else:
+            stmt = stmt.order_by(order_column.asc(), AssetModel.id.asc())
+
+    if limit is not None:
+        total = session.execute(
+            select(func.count()).select_from(AssetModel).where(*conditions)
+        ).scalar_one()
+        assets = session.execute(stmt.limit(limit).offset(offset)).scalars().all()
+        return AssetPage(
+            items=[to_api_asset(asset) for asset in assets],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    if offset:
+        stmt = stmt.offset(offset)
     assets = session.execute(stmt).scalars().all()
     return [to_api_asset(asset) for asset in assets]
 

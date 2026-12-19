@@ -4,19 +4,24 @@ import {
   createColumnHelper,
   flexRender,
   getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
   useReactTable,
-  type FilterFn,
   type SortingState,
 } from "@tanstack/react-table";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import type { Asset, IncomePlanFact, IncomeType } from "@/lib/types";
+import type {
+  Asset,
+  IncomePlanFact,
+  IncomeSortField,
+  IncomeType,
+} from "@/lib/types";
 import { formatMoney, formatMonth } from "@/lib/format";
+import type { PageSize, SortDirection } from "@/lib/pagination";
+import { useTableQuery } from "@/lib/use-table-query";
 
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/field";
+import { PaginationControls } from "@/components/ui/pagination";
 import {
   Table,
   TableBody,
@@ -35,49 +40,58 @@ const TYPE_LABELS: Record<IncomeType, string> = {
   other: "Other",
 };
 
-const matchesSearch: FilterFn<IncomePlanFact> = (row, _columnId, filterValue: unknown) => {
-  const query = String(filterValue ?? "").trim().toLowerCase();
-  if (!query) return true;
-  const row_ = row.original;
-  return [row_.note, row_.incomeType, row_.currency]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(query);
-};
-
 export function IncomeTable({
   rows,
+  total,
   assets,
+  page,
+  pageSize,
+  sizeFromUrl,
+  search,
+  incomeType,
+  assetIdFilter,
+  sortBy,
+  sortDir,
   onEdit,
   onDelete,
 }: {
-  rows: readonly IncomePlanFact[];
+  rows: IncomePlanFact[];
+  total: number;
   assets: readonly Asset[];
+  page: number;
+  pageSize: PageSize;
+  sizeFromUrl: boolean;
+  search: string;
+  incomeType: "" | IncomeType;
+  assetIdFilter: string;
+  sortBy: IncomeSortField;
+  sortDir: SortDirection;
   onEdit: (row: IncomePlanFact) => void;
   onDelete: (row: IncomePlanFact) => void;
 }) {
-  const [sorting, setSorting] = useState<SortingState>([{ id: "month", desc: true }]);
-  const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"" | IncomeType>("");
-  const [assetFilter, setAssetFilter] = useState("");
+  const replaceQuery = useTableQuery();
+  const [searchInput, setSearchInput] = useState(search);
+
+  useEffect(() => {
+    setSearchInput(search);
+  }, [search]);
+
+  useEffect(() => {
+    if (searchInput === search) return;
+    const timer = window.setTimeout(() => {
+      replaceQuery({ search: searchInput.trim() || null, page: null });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [replaceQuery, search, searchInput]);
+
+  const sorting: SortingState = useMemo(
+    () => [{ id: sortBy, desc: sortDir === "desc" }],
+    [sortBy, sortDir],
+  );
 
   const assetsById = useMemo(
     () => new Map(assets.map((asset) => [asset.id, asset])),
     [assets],
-  );
-
-  const data = useMemo(
-    () =>
-      rows.filter((row) => {
-        if (typeFilter && row.incomeType !== typeFilter) return false;
-        if (assetFilter === "none" && row.assetId !== null) return false;
-        if (assetFilter && assetFilter !== "none" && String(row.assetId) !== assetFilter) {
-          return false;
-        }
-        return true;
-      }),
-    [rows, typeFilter, assetFilter],
   );
 
   const columns = useMemo(
@@ -162,19 +176,28 @@ export function IncomeTable({
   );
 
   const table = useReactTable({
-    // See AssetsTable: copying the array breaks TanStack's memoisation and
-    // freezes the page through the page-index auto-reset.
-    data,
+    // The array is rendered as-is: TanStack memoises the row model by identity.
+    data: rows,
     columns,
-    state: { sorting, globalFilter: search },
-    onSortingChange: setSorting,
-    onGlobalFilterChange: setSearch,
-    globalFilterFn: matchesSearch,
+    state: { sorting },
+    manualSorting: true,
+    enableSortingRemoval: false,
+    onSortingChange: (updater) => {
+      const next = typeof updater === "function" ? updater(sorting) : updater;
+      const first = next[0];
+      if (!first) return;
+      replaceQuery({
+        sort: first.id,
+        dir: first.desc ? "desc" : "asc",
+        page: null,
+      });
+    },
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
     autoResetPageIndex: false,
   });
+
+  const hasFilters =
+    search.length > 0 || incomeType.length > 0 || assetIdFilter.length > 0;
 
   return (
     <div className="space-y-3">
@@ -182,16 +205,18 @@ export function IncomeTable({
         <label className="flex-1 basis-48 space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Search</span>
           <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
             placeholder="Note, type, currency…"
           />
         </label>
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Type</span>
           <Select
-            value={typeFilter}
-            onChange={(event) => setTypeFilter(event.target.value as "" | IncomeType)}
+            value={incomeType}
+            onChange={(event) =>
+              replaceQuery({ type: event.target.value || null, page: null })
+            }
           >
             <option value="">All types</option>
             {(Object.keys(TYPE_LABELS) as IncomeType[]).map((type) => (
@@ -203,7 +228,12 @@ export function IncomeTable({
         </label>
         <label className="space-y-1">
           <span className="block text-xs font-medium text-muted-foreground">Position</span>
-          <Select value={assetFilter} onChange={(event) => setAssetFilter(event.target.value)}>
+          <Select
+            value={assetIdFilter}
+            onChange={(event) =>
+              replaceQuery({ assetId: event.target.value || null, page: null })
+            }
+          >
             <option value="">All sources</option>
             <option value="none">Portfolio (no position)</option>
             {assets.map((asset) => (
@@ -217,9 +247,11 @@ export function IncomeTable({
 
       {table.getRowModel().rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card px-4 py-6 text-sm text-muted-foreground">
-          {rows.length === 0
-            ? "No income rows for this year. Add dividends, coupons or interest to plan and track them."
-            : "Nothing matches the current filters."}
+          {total === 0
+            ? hasFilters
+              ? "Nothing matches the current filters."
+              : "No income rows for this year. Add dividends, coupons or interest to plan and track them."
+            : "No income rows on this page."}
         </p>
       ) : (
         <Table>
@@ -271,6 +303,14 @@ export function IncomeTable({
           </TableBody>
         </Table>
       )}
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        storageKey="eign.income.pageSize"
+        sizeFromUrl={sizeFromUrl}
+      />
     </div>
   );
 }
