@@ -1,16 +1,19 @@
-"""Import trades from a VTB broker Excel report into Eign via the HTTP API.
+"""Import trades and incomes from a VTB broker Excel report into Eign via the HTTP API.
 
 The script reads securities trades and gold trades (``GLDRUB_TOM``) from the
 report, restores opening balances as BUY trades dated at the report period
 start, adds securities redemptions, non-trade transfers and conversions as
 SELL/BUY trades, creates the missing positions (assets) and registers every trade with
-``POST /trades``. An opening balance is skipped when prior Eign history already
-produces the same position before the report period start, so consecutive
-yearly reports can be layered without double counting. The script is
-idempotent: a trade is identified by its note (the VTB trade number, or the
-opening balance/redemption/transfer marker), so re-running it skips trades that
-were already imported. Sells rejected by the API with ``409`` (more units sold
-than held) are skipped with a warning and reported at the end.
+``POST /trades``. Dividends, coupon income and ZPIF unit income from the cash
+flow section are registered with ``POST /income``; multiple payments for the
+same asset, month and income type are aggregated into one row. An opening
+balance is skipped when prior Eign history already produces the same position
+before the report period start, so consecutive yearly reports can be layered
+without double counting. The script is idempotent: a trade is identified by
+its note (the VTB trade number, or the opening balance/redemption/transfer
+marker), and incomes are skipped when Eign already has a row for the same
+position, month and type. Sells rejected by the API with ``409`` (more units
+sold than held) are skipped with a warning and reported at the end.
 
 Usage (from the ``eign`` directory):
 
@@ -135,6 +138,53 @@ CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None]] = {
 
 GOLD_INSTRUMENT_KEY = "gldrub_tom"
 
+# Income comments sometimes name the issuer rather than the report instrument.
+INCOME_ISSUER_ALIASES: dict[str, str] = {
+    "total s.a.": "TTE US Equity",
+    "totalenergies": "TTE US Equity",
+    "british american tobacco": "BTI US Equity",
+    "citibank n.a.": "BTI US Equity",
+    "the coca-cola company": "KO US Equity",
+    "coca-cola": "KO US Equity",
+    "chevron corporation": "CVX US Equity",
+    "chevron": "CVX US Equity",
+    "sturm, ruger": "RGR US",
+    "sturm ruger": "RGR US",
+    "archer-daniels-midland": "ADM US Equity",
+    "archer daniels midland": "ADM US Equity",
+    "группа черкизово": "ЧеркизГ-ао",
+    "черкизово": "ЧеркизГ-ао",
+    "северсталь": "СевСт-ао",
+    "газпром нефть": "Газпрнефть",
+    "пнк-рентал": "ЗПИФ ПНК",
+    "пнк рентал": "ЗПИФ ПНК",
+}
+
+INCOME_NAME_STOPWORDS = frozenset(
+    {
+        "ао",
+        "пао",
+        "оао",
+        "зао",
+        "ооо",
+        "ак",
+        "а",
+        "зпиф",
+        "etf",
+        "us",
+        "equity",
+        "li",
+        "class",
+        "group",
+        "групп",
+        "группа",
+        "груп",
+        "компаний",
+        "фонд",
+        "фонда",
+    }
+)
+
 
 @dataclass(frozen=True)
 class Instrument:
@@ -214,6 +264,19 @@ class SecuritiesConversion:
 
 
 @dataclass(frozen=True)
+class ReportIncome:
+    """An income payment parsed from the cash flow section of the report."""
+
+    row: int
+    instrument: Instrument | None
+    payment_date: date
+    amount: Decimal
+    currency: str
+    income_type: str
+    comment: str
+
+
+@dataclass(frozen=True)
 class AssetSpec:
     """Position (asset) required by the imported trades."""
 
@@ -280,6 +343,12 @@ class EignClient:
 
     def create_trade(self, payload: dict[str, Any]) -> dict[str, Any]:
         return dict(self._request("POST", "/trades", payload))
+
+    def get_incomes(self) -> list[dict[str, Any]]:
+        return list(self._request("GET", "/income"))
+
+    def create_income(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._request("POST", "/income", payload))
 
 
 def _decode_error_detail(payload: str) -> str:
@@ -514,6 +583,245 @@ def _parse_cash_redemptions(ws: Any) -> list[tuple[date, Decimal, str, str]]:
         comment = str(ws.cell(row, columns["comment"]).value or "").strip()
         redemptions.append((op_date, amount, currency, comment))
     return redemptions
+
+
+def _instrument_registration_number(full_name: str) -> str | None:
+    """Return the state registration number from a report instrument name."""
+    parts = [part.strip() for part in full_name.split(",") if part.strip()]
+    if len(parts) >= 3:
+        registration = parts[-2].strip("_ ")
+        return registration or None
+    if len(parts) == 2:
+        candidate = parts[-1].strip("_ ")
+        if candidate and not ISIN_PATTERN.match(candidate.upper()):
+            return candidate
+    return None
+
+
+def _instrument_name_tokens(name: str) -> list[str]:
+    tokens = re.findall(r"[a-zа-я0-9]+", _normalize(name))
+    return [
+        token
+        for token in tokens
+        if len(token) >= 3
+        and token not in INCOME_NAME_STOPWORDS
+        and not (token.startswith("ао") and token[2:].isdigit())
+    ]
+
+
+def _match_income_instrument(
+    comment: str, instruments: dict[str, Instrument]
+) -> Instrument | None:
+    """Match an income payment comment to an instrument by registration or name."""
+    text = _normalize(comment)
+    if not text:
+        return None
+
+    exact: list[tuple[int, int, Instrument]] = []
+    prefixed: list[tuple[int, int, Instrument]] = []
+    for instrument in instruments.values():
+        registration = _instrument_registration_number(instrument.full_name)
+        if not registration:
+            continue
+        normalized_registration = _normalize(registration).strip("_ ")
+        if not normalized_registration:
+            continue
+        exact_pattern = (
+            rf"(?<![\w-]){re.escape(normalized_registration)}(?![\w-])"
+        )
+        exact_match = re.search(exact_pattern, text)
+        if exact_match is not None:
+            exact.append((len(normalized_registration), exact_match.start(), instrument))
+            continue
+        temporary_pattern = (
+            rf"(?<![\w-]){re.escape(normalized_registration)}-[\w-]+"
+        )
+        temporary_match = re.search(temporary_pattern, text)
+        if temporary_match is not None:
+            prefixed.append(
+                (len(normalized_registration), temporary_match.start(), instrument)
+            )
+
+    matches = exact or prefixed
+    if matches:
+        matches.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+        return matches[0][2]
+
+    for alias, instrument_name in INCOME_ISSUER_ALIASES.items():
+        if _normalize(alias) not in text:
+            continue
+        target = _normalize(instrument_name)
+        for instrument in instruments.values():
+            if _normalize(instrument.name) == target:
+                return instrument
+
+    best: tuple[float, int, Instrument] | None = None
+    for instrument in instruments.values():
+        tokens = _instrument_name_tokens(instrument.name)
+        if not tokens:
+            continue
+        matched = [
+            token
+            for token in tokens
+            if re.search(rf"(?<!\w){re.escape(token)}(?!\w)", text)
+        ]
+        if not matched:
+            continue
+        total_chars = sum(len(token) for token in tokens)
+        matched_chars = sum(len(token) for token in matched)
+        ratio = matched_chars / total_chars if total_chars else 0.0
+        score = (ratio, matched_chars)
+        if best is None or score > (best[0], best[1]):
+            best = (ratio, matched_chars, instrument)
+
+    if best is not None and best[0] >= 0.5:
+        return best[2]
+    return None
+
+
+def _classify_income_operation(operation: object, comment: object) -> str | None:
+    """Return the Eign income type for a cash flow operation, if it is income."""
+    op = _normalize(operation)
+    comment_normalized = _normalize(comment)
+    if op.startswith("дивиденды"):
+        return "dividend"
+    if "купонный доход" in op:
+        return "coupon"
+    if "доход по паям" in op or "доход по паям" in comment_normalized:
+        return "dividend"
+    return None
+
+
+def _parse_incomes(ws: Any, instruments: dict[str, Instrument]) -> list[ReportIncome]:
+    """Parse dividends, coupons and ZPIF income payments from cash flows."""
+    title_row = _find_section(ws, (CASHFLOW_TITLE,))
+    header_row = _find_header_row(ws, title_row)
+    columns = _read_header_columns(ws, header_row, CASHFLOW_HEADERS)
+    stop_row = _find_section(ws, (BALANCE_TITLE,))
+
+    incomes: list[ReportIncome] = []
+    for row in range(header_row + 1, stop_row):
+        operation = ws.cell(row, columns["operation"]).value
+        if operation is None:
+            continue
+        comment_raw = str(ws.cell(row, columns["comment"]).value or "")
+        comment = " ".join(comment_raw.split())
+        income_type = _classify_income_operation(operation, comment)
+        if income_type is None:
+            continue
+
+        payment_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
+        amount = _to_decimal(ws.cell(row, columns["amount"]).value)
+        if amount <= 0:
+            raise ValueError(f"non-positive income amount in row {row}")
+        currency = _normalize_currency(ws.cell(row, columns["currency"]).value)
+        instrument = _match_income_instrument(comment, instruments)
+        incomes.append(
+            ReportIncome(
+                row=row,
+                instrument=instrument,
+                payment_date=payment_date,
+                amount=amount,
+                currency=currency,
+                income_type=income_type,
+                comment=comment or str(operation).strip(),
+            )
+        )
+    return incomes
+
+
+def _income_group_key(
+    income: ReportIncome,
+) -> tuple[str | None, date, str]:
+    instrument_key = (
+        _normalize(income.instrument.full_name) if income.instrument else None
+    )
+    return (
+        instrument_key,
+        income.payment_date.replace(day=1),
+        income.income_type,
+    )
+
+
+def _aggregate_incomes(incomes: list[ReportIncome]) -> list[ReportIncome]:
+    """Aggregate payments that would collide on Eign's income uniqueness key."""
+    groups: dict[tuple[str | None, date, str], list[ReportIncome]] = {}
+    for income in incomes:
+        groups.setdefault(_income_group_key(income), []).append(income)
+
+    aggregated: list[ReportIncome] = []
+    for items in groups.values():
+        currencies = {item.currency for item in items}
+        if len(currencies) > 1:
+            raise ValueError(
+                "multiple currencies for the same income source, month and type: "
+                f"{sorted(currencies)}"
+            )
+        month = items[0].payment_date.replace(day=1)
+        comments = list(dict.fromkeys(item.comment for item in items if item.comment))
+        aggregated.append(
+            ReportIncome(
+                row=min(item.row for item in items),
+                instrument=items[0].instrument,
+                payment_date=month,
+                amount=sum((item.amount for item in items), Decimal("0")),
+                currency=items[0].currency,
+                income_type=items[0].income_type,
+                comment=" | ".join(comments),
+            )
+        )
+    aggregated.sort(
+        key=lambda income: (
+            income.payment_date,
+            income.instrument.full_name if income.instrument else "",
+            income.income_type,
+            income.row,
+        )
+    )
+    return aggregated
+
+
+def _income_note(comment: str) -> str:
+    note = f"ВТБ, {comment}" if comment.strip() else "ВТБ"
+    if len(note) <= 512:
+        return note
+    return f"{note[:509]}..."
+
+
+def _income_payload(income: ReportIncome, asset_id: int | None) -> dict[str, Any]:
+    return {
+        "assetId": asset_id,
+        "month": income.payment_date.replace(day=1).isoformat(),
+        "incomeType": income.income_type,
+        "currency": income.currency,
+        "actualAmount": _to_money(income.amount),
+        "note": _income_note(income.comment),
+    }
+
+
+def _resolve_income_asset(
+    income: ReportIncome,
+    spec_by_key: dict[str, AssetSpec],
+    asset_id_by_key: dict[str, int],
+) -> tuple[int | None, bool]:
+    """Return the asset id for an income and whether its instrument is in the report."""
+    if income.instrument is None:
+        return None, False
+    instrument_key = _normalize(income.instrument.full_name)
+    if instrument_key not in spec_by_key:
+        return None, False
+    return asset_id_by_key.get(instrument_key), True
+
+
+def _income_api_key(row: dict[str, Any]) -> tuple[int | None, date, str] | None:
+    raw_month = str(row.get("month") or "")[:10]
+    try:
+        month = date.fromisoformat(raw_month).replace(day=1)
+    except ValueError:
+        return None
+    raw_asset_id = row.get("assetId")
+    asset_id = int(raw_asset_id) if raw_asset_id is not None else None
+    return asset_id, month, str(row.get("incomeType") or "")
 
 
 def _comment_matches_instrument(comment: str, full_name: str) -> bool:
@@ -1137,8 +1445,10 @@ def _build_gold_opening_trade(
     )
 
 
-def parse_report(path: Path) -> tuple[list[ReportTrade], int]:
-    """Parse the workbook and return chronological trades plus ignored FX count."""
+def parse_report(
+    path: Path,
+) -> tuple[list[ReportTrade], list[ReportIncome], int]:
+    """Parse the workbook and return chronological trades, incomes and ignored FX count."""
     with warnings.catch_warnings():
         # The VTB workbook has no default style; openpyxl warns about it.
         warnings.filterwarnings(
@@ -1157,6 +1467,7 @@ def parse_report(path: Path) -> tuple[list[ReportTrade], int]:
         redemptions = _parse_redemptions(ws, instruments)
         transfers = _parse_transfers(ws, instruments)
         conversions = _parse_conversions(ws, instruments, balance_keys)
+        incomes = _parse_incomes(ws, instruments)
     finally:
         workbook.close()
 
@@ -1203,7 +1514,7 @@ def parse_report(path: Path) -> tuple[list[ReportTrade], int]:
         seen_notes.add(trade.note)
     if not trades:
         raise ValueError("no trades found in the report")
-    return trades, ignored_fx
+    return trades, incomes, ignored_fx
 
 
 def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
@@ -1311,7 +1622,8 @@ def _trade_payload(trade: ReportTrade, asset_id: int) -> dict[str, Any]:
 
 
 def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
-    trades, ignored_fx = parse_report(input_path)
+    trades, raw_incomes, ignored_fx = parse_report(input_path)
+    income_groups = _aggregate_incomes(raw_incomes)
     specs = build_asset_specs(trades)
 
     print(f"Report: {input_path}")
@@ -1326,6 +1638,10 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
     )
     print(f"Ignored non-gold FX trades: {ignored_fx}")
     print(f"Positions referenced by trades: {len(specs)}")
+    print(
+        f"Income payments: {len(raw_incomes)}; "
+        f"grouped by asset/month/type: {len(income_groups)}"
+    )
 
     class_ids = {
         str(item["code"]): int(item["id"])
@@ -1339,6 +1655,11 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         for trade in existing_trades
         if trade.get("note")
     }
+    existing_income_keys: set[tuple[int | None, date, str]] = set()
+    for row in client.get_incomes():
+        key = _income_api_key(row)
+        if key is not None:
+            existing_income_keys.add(key)
     spec_by_key = {spec.instrument_key: spec for spec in specs}
 
     asset_id_by_key: dict[str, int] = {}
@@ -1453,6 +1774,58 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         imported += 1
         existing_trade_notes.add(trade.note)
 
+    imported_incomes = 0
+    already_present_incomes = 0
+    portfolio_incomes = 0
+    for income in income_groups:
+        asset_id, matched_asset = _resolve_income_asset(
+            income, spec_by_key, asset_id_by_key
+        )
+        if matched_asset and asset_id is None and not dry_run:
+            assert income.instrument is not None
+            raise RuntimeError(
+                f"asset for income source {income.instrument.full_name!r} "
+                f"(row {income.row}) was not created or found"
+            )
+        if not matched_asset:
+            portfolio_incomes += 1
+            source = income.instrument.full_name if income.instrument else income.comment
+            print(
+                f"  income without matching asset -> portfolio: "
+                f"row {income.row} {income.payment_date:%d.%m.%Y} "
+                f"{income.income_type} {_format_decimal(income.amount)} "
+                f"{income.currency}: {source}"
+            )
+        income_key = (
+            asset_id,
+            income.payment_date.replace(day=1),
+            income.income_type,
+        )
+        if (asset_id is not None or not matched_asset) and income_key in existing_income_keys:
+            already_present_incomes += 1
+            continue
+        if dry_run:
+            imported_incomes += 1
+            continue
+        try:
+            client.create_income(_income_payload(income, asset_id))
+        except EignApiError as exc:
+            if exc.status == 409:
+                already_present_incomes += 1
+                print(
+                    f"  income already exists (409): row {income.row} "
+                    f"{income.payment_date:%d.%m.%Y} {income.income_type} "
+                    f"{_format_decimal(income.amount)} {income.currency}: {exc.detail}"
+                )
+                continue
+            raise RuntimeError(
+                f"failed to register income from row {income.row} "
+                f"({income.income_type}, {income.payment_date:%d.%m.%Y}, "
+                f"{_format_decimal(income.amount)} {income.currency}): {exc}"
+            ) from exc
+        imported_incomes += 1
+        existing_income_keys.add(income_key)
+
     print()
     if dry_run:
         print("Dry run: no changes were made.")
@@ -1461,6 +1834,11 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
             f"Trades to import: {imported}; already present: {already_present}; "
             f"opening balances matched: {skipped_openings}"
         )
+        print(
+            f"Incomes to import: {imported_incomes}; "
+            f"already present: {already_present_incomes}; "
+            f"portfolio fallback: {portfolio_incomes}"
+        )
         return 0
 
     print(f"Created assets: {created_assets}; existing assets reused: {reused_assets}")
@@ -1468,6 +1846,11 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         f"Imported trades: {imported}; already present: {already_present}; "
         f"opening balances matched: {skipped_openings}; "
         f"skipped with 409: {len(skipped_conflicts)}"
+    )
+    print(
+        f"Imported incomes: {imported_incomes}; "
+        f"already present: {already_present_incomes}; "
+        f"portfolio fallback: {portfolio_incomes}"
     )
     if skipped_conflicts:
         print("Skipped trades (sell exceeds the held quantity):")
@@ -1483,9 +1866,9 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Import VTB broker report trades into Eign via the HTTP API. "
-            "Securities trades and GLDRUB_TOM gold trades are imported; "
-            "duplicate trades are skipped by the VTB trade number in the note."
+            "Import VTB broker report trades and incomes into Eign via the HTTP API. "
+            "Securities trades, GLDRUB_TOM gold trades, dividends, coupons and ZPIF "
+            "income are imported; duplicate rows are skipped."
         ),
         epilog=(
             "Examples:\n"
