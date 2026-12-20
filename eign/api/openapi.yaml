@@ -38,12 +38,12 @@ paths:
       tags:
       - auth
       summary: Update own settings
-      description: 'Change the caller''s base currency and risk-free rate.
+      description: 'Change the caller''s base currency, risk-free rate and income tax rate.
 
 
-        Both fields are optional; an explicit `null` risk-free rate restores the
+        All fields are optional; an explicit `null` risk-free rate restores the
 
-        service-wide default.'
+        service-wide default, and a null income tax rate restores 13 %.'
       operationId: update_own_settings_auth_me_patch
       requestBody:
         content:
@@ -694,6 +694,152 @@ paths:
       summary: Delete a planned trade
       description: Delete a planned trade.
       operationId: delete_trade_plan_trade_plan__planId__delete
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Planid
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /income-plan:
+    get:
+      tags:
+      - income-plan
+      summary: List planned income
+      description: Return planned income of the current user with progress from actual income.
+      operationId: list_income_plan_income_plan_get
+      parameters:
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Month
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - planned
+            - executed
+            - cancelled
+            type: string
+          - type: 'null'
+          title: Status
+      - name: assetId
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Assetid
+      - name: incomeType
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - dividend
+            - coupon
+            - interest
+            - other
+            type: string
+          - type: 'null'
+          title: Incometype
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IncomePlan'
+                title: Response List Income Plan Income Plan Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - income-plan
+      summary: Plan income
+      description: Plan income of one position for a month.
+      operationId: create_income_plan_income_plan_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncomePlanCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncomePlan'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /income-plan/{planId}:
+    patch:
+      tags:
+      - income-plan
+      summary: Change a planned income
+      description: Update a planned income payment.
+      operationId: update_income_plan_income_plan__planId__patch
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Planid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncomePlanUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncomePlan'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - income-plan
+      summary: Delete a planned income
+      description: Delete a planned income payment.
+      operationId: delete_income_plan_income_plan__planId__delete
       parameters:
       - name: planId
         in: path
@@ -1782,6 +1928,149 @@ components:
       - offset
       title: IncomePage
       description: A page of income plan/fact rows.
+    IncomePlan:
+      properties:
+        id:
+          type: integer
+          title: Id
+          description: Database identifier.
+        assetId:
+          type: integer
+          title: Assetid
+          description: Income source position.
+        month:
+          type: string
+          format: date
+          title: Month
+          description: Target month (always the first day of the month).
+        incomeType:
+          type: string
+          enum:
+          - dividend
+          - coupon
+          - interest
+          - other
+          title: Incometype
+          description: dividend, coupon, interest or other.
+        currency:
+          type: string
+          title: Currency
+          description: Currency of the planned amount.
+        amountPerUnit:
+          type: number
+          title: Amountperunit
+          description: Planned income per one unit of the position.
+        taxRate:
+          type: number
+          title: Taxrate
+          description: Income tax rate applied to this plan (0.13 = 13 %).
+        quantity:
+          type: number
+          title: Quantity
+          description: Current quantity of the position used for the total.
+        plannedGross:
+          type: number
+          title: Plannedgross
+          description: Planned income total before tax.
+        plannedNet:
+          type: number
+          title: Plannednet
+          description: Planned income total after income tax.
+        filled:
+          type: number
+          title: Filled
+          description: Actual income of the same position, month, type and currency recorded in the income
+            table.
+        status:
+          type: string
+          enum:
+          - planned
+          - executed
+          - cancelled
+          title: Status
+          description: planned, executed (actual income reached the net target) or cancelled.
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+          description: Free-form note.
+        createdAt:
+          type: string
+          format: date-time
+          title: Createdat
+          description: Creation timestamp.
+      type: object
+      required:
+      - id
+      - assetId
+      - month
+      - incomeType
+      - currency
+      - amountPerUnit
+      - taxRate
+      - quantity
+      - plannedGross
+      - plannedNet
+      - filled
+      - status
+      - createdAt
+      title: IncomePlan
+      description: A planned income payment for a month.
+    IncomePlanCreate:
+      properties:
+        month:
+          type: string
+          format: date
+          title: Month
+          description: Target month; normalised to the first day.
+        incomeType:
+          type: string
+          enum:
+          - dividend
+          - coupon
+          - interest
+          - other
+          title: Incometype
+          description: dividend, coupon, interest or other.
+        assetId:
+          type: integer
+          title: Assetid
+          description: Income source position.
+        currency:
+          anyOf:
+          - type: string
+            pattern: ^[A-Z]{3}$
+          - type: 'null'
+          title: Currency
+          description: Defaults to the position currency.
+        amountPerUnit:
+          type: number
+          exclusiveMinimum: 0.0
+          title: Amountperunit
+          description: Planned income per one unit.
+        taxRate:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Taxrate
+          description: Income tax rate; defaults to the user's setting.
+        note:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - month
+      - incomeType
+      - assetId
+      - amountPerUnit
+      title: IncomePlanCreate
+      description: Payload for planning income.
     IncomePlanFact:
       properties:
         id:
@@ -1817,7 +2106,13 @@ components:
           - type: number
           - type: 'null'
           title: Plannedamount
-          description: Planned amount.
+          description: Planned amount before tax.
+        plannedAmountNet:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Plannedamountnet
+          description: Planned amount after income tax.
         actualAmount:
           anyOf:
           - type: number
@@ -1838,6 +2133,67 @@ components:
       - currency
       title: IncomePlanFact
       description: Planned and actual income of a position (or of the portfolio) per month.
+    IncomePlanUpdate:
+      properties:
+        month:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Month
+          description: Target month; normalised to the first day.
+        incomeType:
+          anyOf:
+          - type: string
+            enum:
+            - dividend
+            - coupon
+            - interest
+            - other
+          - type: 'null'
+          title: Incometype
+        assetId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Assetid
+          description: Income source position.
+        currency:
+          anyOf:
+          - type: string
+            pattern: ^[A-Z]{3}$
+          - type: 'null'
+          title: Currency
+        amountPerUnit:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Amountperunit
+        taxRate:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Taxrate
+        status:
+          anyOf:
+          - type: string
+            enum:
+            - planned
+            - cancelled
+          - type: 'null'
+          title: Status
+        note:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Note
+      type: object
+      title: IncomePlanUpdate
+      description: Payload for changing a planned income payment.
     IncomeSummary:
       properties:
         baseCurrency:
@@ -2782,6 +3138,10 @@ components:
           - type: 'null'
           title: Riskfreerate
           description: Annual risk-free rate used by Sharpe/Sortino, or null to use the service default.
+        incomeTaxRate:
+          type: number
+          title: Incometaxrate
+          description: Income tax rate applied to planned income (0.13 = 13 %).
         lastLoginAt:
           anyOf:
           - type: string
@@ -2796,6 +3156,7 @@ components:
       - role
       - isActive
       - baseCurrency
+      - incomeTaxRate
       title: User
       description: A portfolio owner as exposed by the API.
     UserCreate:
@@ -2836,6 +3197,14 @@ components:
           - type: 'null'
           title: Riskfreerate
           description: Annual risk-free rate; null restores the service default.
+        incomeTaxRate:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Incometaxrate
+          description: Income tax rate; null restores the default 13%.
       type: object
       title: UserSettingsUpdate
       description: Payload for changing the caller's own portfolio settings.

@@ -104,6 +104,7 @@ def get_portfolio_summary(
         valuation.base_currency,
         year=valuation.as_of.year,
         as_of=valuation.as_of,
+        income_tax_rate=user.income_tax_rate,
     )
     income_actual = sum((item.actual for item in income_totals), Decimal(0))
     income_planned = sum((item.planned for item in income_totals), Decimal(0))

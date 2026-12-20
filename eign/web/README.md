@@ -7,11 +7,11 @@ Next.js (App Router) frontend of the Eign portfolio service.
 | `/portfolio/summary` | valuation, allocation, performance and risk metrics, positions |
 | `/assets` | positions: table with sorting/search/class filter, create, edit, delete |
 | `/trades` | trade history with filters, register, correct and delete trades |
-| `/income` | income plan/fact per year: totals, execution to date, monthly chart, rows CRUD |
-| `/plan` | monthly trade plan: targets per position or class (money or units), progress from the month's trades, planned/executed/cancelled |
+| `/income` | income plan/fact per year: totals, execution to date, monthly chart, rows CRUD; planned amounts are shown net of income tax |
+| `/plan` | monthly financial plan: trade targets per position or class (money or units) and income plans per position with per-unit amount, tax rate, derived progress and planned/executed/cancelled status |
 | `/goals` | target value (currency or metal), target return vs annualised TWR, target vs actual allocation |
 | `/users` | **admin only**: accounts with role and status, create, promote/demote, deactivate and activate |
-| `/settings` | own base currency and risk-free rate, plus a read-only account block |
+| `/settings` | own base currency, risk-free rate and income tax rate, plus a read-only account block |
 
 `/` redirects to `/portfolio/summary`.
 

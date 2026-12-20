@@ -34,6 +34,7 @@ def to_api_user(user: UserModel) -> User:
         riskFreeRate=(
             float(user.risk_free_rate) if user.risk_free_rate is not None else None
         ),
+        incomeTaxRate=float(user.income_tax_rate),
         lastLoginAt=user.last_login_at,
     )
 

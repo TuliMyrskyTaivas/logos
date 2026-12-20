@@ -166,7 +166,11 @@ export function IncomeForm({
             placeholder="RUB"
           />
         </Field>
-        <Field label="Planned amount" htmlFor="income-planned">
+        <Field
+          label="Planned amount"
+          htmlFor="income-planned"
+          hint="Before income tax; tables and charts show planned income after tax."
+        >
           <Input
             id="income-planned"
             value={planned}

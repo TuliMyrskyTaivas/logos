@@ -134,7 +134,7 @@ export function IncomeView({
           <h1 className="text-2xl font-semibold tracking-tight">Income</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Plan and fact of dividends, coupons and interest, converted to{" "}
-            {summary.baseCurrency} for the totals.
+            {summary.baseCurrency} for the totals; planned amounts are shown after income tax.
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
@@ -196,7 +196,7 @@ export function IncomeView({
 
       <SectionCard
         title="Planned vs received"
-        description={`Per month of ${summary.year} in ${summary.baseCurrency}`}
+        description={`Per month of ${summary.year} in ${summary.baseCurrency}; plan is net of income tax`}
       >
         <IncomeChart summary={summary} />
       </SectionCard>

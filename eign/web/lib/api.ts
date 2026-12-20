@@ -11,6 +11,7 @@ import {
   type Goal,
   type GoalProgress,
   type IncomePage,
+  type IncomePlan,
   type IncomePlanFact,
   type IncomeSortField,
   type IncomeSummary,
@@ -41,7 +42,10 @@ export type {
   GoalUpdate,
   IncomeCreate,
   IncomePage,
+  IncomePlan,
+  IncomePlanCreate,
   IncomePlanFact,
+  IncomePlanUpdate,
   IncomeSortField,
   IncomeSummary,
   IncomeType,
@@ -195,6 +199,10 @@ export function fetchIncomeSummary(
 
 export function fetchTradePlans(identity: Identity, month: string): Promise<TradePlan[]> {
   return request<TradePlan[]>(identity, `/trade-plan?month=${month}-01`);
+}
+
+export function fetchIncomePlans(identity: Identity, month: string): Promise<IncomePlan[]> {
+  return request<IncomePlan[]>(identity, `/income-plan?month=${month}-01`);
 }
 
 export function fetchGoals(identity: Identity): Promise<Goal> {

@@ -7,6 +7,9 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .income_tax import net_of_income_tax
+from .models import Asset as AssetModel
+from .models import IncomePlan as IncomePlanModel
 from .models import IncomePlanFact as IncomeModel
 from .models import Trade as TradeModel
 from .models import Valuation as ValuationModel
@@ -148,11 +151,16 @@ def income_monthly_totals(
     *,
     year: int,
     as_of: date,
+    income_tax_rate: Decimal = Decimal("0"),
 ) -> tuple[list[IncomeMonthTotals], int]:
     """Plan/fact totals per month of a year, converted to the base currency.
 
-    Returns the totals and the number of amounts skipped because their currency
-    has no known rate.
+    Planned amounts are shown after withholding `income_tax_rate`; actual
+    amounts are already recorded net of tax. Explicit income plans from the
+    Plan page are included as net planned totals (per-unit amount × current
+    quantity), and take precedence over a manual `plannedAmount` for the same
+    position, month and type. Returns the totals and the number of amounts
+    skipped because their currency has no known rate.
     """
     rows = session.execute(
         select(IncomeModel).where(
@@ -161,10 +169,27 @@ def income_monthly_totals(
             IncomeModel.month <= date(year, 12, 31),
         )
     ).scalars().all()
-    if not rows:
+    plans = session.execute(
+        select(IncomePlanModel).where(
+            IncomePlanModel.owner_id == owner_id,
+            IncomePlanModel.month >= date(year, 1, 1),
+            IncomePlanModel.month <= date(year, 12, 31),
+            IncomePlanModel.status != "cancelled",
+        )
+    ).scalars().all()
+    if not rows and not plans:
         return [], 0
 
+    quantities = {
+        int(asset_id): Decimal(str(quantity or 0))
+        for asset_id, quantity in session.execute(
+            select(AssetModel.id, AssetModel.quantity).where(
+                AssetModel.owner_id == owner_id
+            )
+        ).all()
+    }
     codes = {row.currency.strip().upper() for row in rows}
+    codes.update(plan.currency.strip().upper() for plan in plans)
     codes.add(base_currency)
     rates = latest_rate_map(session, codes - {"RUB"}, as_of=as_of)
 
@@ -174,14 +199,37 @@ def income_monthly_totals(
     fact_count: dict[date, int] = {}
     unconverted = 0
 
+    plan_keys: set[tuple[date, int, str]] = set()
+    for plan in plans:
+        month = plan.month.replace(day=1)
+        plan_keys.add((month, plan.asset_id, plan.income_type))
+        plan_count.setdefault(month, 0)
+        quantity = quantities.get(plan.asset_id, Decimal(0))
+        planned_net = net_of_income_tax(
+            plan.amount_per_unit * quantity, plan.tax_rate
+        )
+        converted = convert_to_base(
+            planned_net, plan.currency.strip().upper(), base_currency, rates
+        )
+        if converted is None:
+            unconverted += 1
+        else:
+            planned[month] = planned.get(month, Decimal(0)) + converted
+            plan_count[month] += 1
+
     for row in rows:
-        month = row.month
+        month = row.month.replace(day=1)
         plan_count.setdefault(month, 0)
         fact_count.setdefault(month, 0)
 
-        if row.planned_amount is not None:
+        has_explicit_plan = (
+            row.asset_id is not None
+            and (month, row.asset_id, row.income_type) in plan_keys
+        )
+        if row.planned_amount is not None and not has_explicit_plan:
+            planned_amount = net_of_income_tax(row.planned_amount, income_tax_rate)
             converted = convert_to_base(
-                row.planned_amount, row.currency.strip().upper(), base_currency, rates
+                planned_amount, row.currency.strip().upper(), base_currency, rates
             )
             if converted is None:
                 unconverted += 1

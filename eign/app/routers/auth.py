@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import get_current_user, to_api_user
 from ..database import get_frontend_db
+from ..income_tax import DEFAULT_INCOME_TAX_RATE
 from ..models import User as UserModel
 from ..schemas import User, UserSettingsUpdate
 
@@ -28,10 +29,10 @@ def update_own_settings(
     user: UserModel = Depends(get_current_user),
     session: Session = Depends(get_frontend_db),
 ) -> User:
-    """Change the caller's base currency and risk-free rate.
+    """Change the caller's base currency, risk-free rate and income tax rate.
 
-    Both fields are optional; an explicit `null` risk-free rate restores the
-    service-wide default.
+    All fields are optional; an explicit `null` risk-free rate restores the
+    service-wide default, and a null income tax rate restores 13 %.
     """
     data = payload.model_dump(exclude_unset=True)
 
@@ -42,6 +43,12 @@ def update_own_settings(
             Decimal(str(data["riskFreeRate"]))
             if data["riskFreeRate"] is not None
             else None
+        )
+    if "incomeTaxRate" in data:
+        user.income_tax_rate = (
+            Decimal(str(data["incomeTaxRate"]))
+            if data["incomeTaxRate"] is not None
+            else DEFAULT_INCOME_TAX_RATE
         )
 
     session.commit()

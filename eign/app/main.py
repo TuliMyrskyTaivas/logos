@@ -18,6 +18,7 @@ from .routers import (
     goals,
     health,
     income,
+    income_plan,
     portfolio,
     prices,
     trade_plan,
@@ -83,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(assets.router)
     app.include_router(trades.router)
     app.include_router(trade_plan.router)
+    app.include_router(income_plan.router)
     app.include_router(prices.router)
     app.include_router(portfolio.router)
     app.include_router(valuations.router)

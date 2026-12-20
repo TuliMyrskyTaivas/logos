@@ -47,6 +47,9 @@ class User(BaseModel):
             "service default."
         ),
     )
+    incomeTaxRate: float = Field(
+        description="Income tax rate applied to planned income (0.13 = 13 %)."
+    )
     lastLoginAt: datetime | None = Field(
         default=None, description="Last successful sign-in, or null."
     )
@@ -65,6 +68,12 @@ class UserSettingsUpdate(BaseModel):
         ge=-1.0,
         le=10.0,
         description="Annual risk-free rate; null restores the service default.",
+    )
+    incomeTaxRate: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Income tax rate; null restores the default 13%.",
     )
 
 
@@ -284,6 +293,66 @@ class TradePlanUpdate(BaseModel):
     assetClassId: int | None = Field(
         default=None, description="Target class; null clears it."
     )
+    status: PlanStatusInput | None = None
+    note: str | None = Field(default=None, max_length=512)
+
+
+class IncomePlan(BaseModel):
+    """A planned income payment for a month."""
+
+    id: int = Field(description="Database identifier.")
+    assetId: int = Field(description="Income source position.")
+    month: date = Field(description="Target month (always the first day of the month).")
+    incomeType: IncomeType = Field(description="dividend, coupon, interest or other.")
+    currency: str = Field(description="Currency of the planned amount.")
+    amountPerUnit: float = Field(description="Planned income per one unit of the position.")
+    taxRate: float = Field(description="Income tax rate applied to this plan (0.13 = 13 %).")
+    quantity: float = Field(description="Current quantity of the position used for the total.")
+    plannedGross: float = Field(description="Planned income total before tax.")
+    plannedNet: float = Field(description="Planned income total after income tax.")
+    filled: float = Field(
+        description=(
+            "Actual income of the same position, month, type and currency "
+            "recorded in the income table."
+        )
+    )
+    status: PlanStatus = Field(
+        description="planned, executed (actual income reached the net target) or cancelled."
+    )
+    note: str | None = Field(default=None, description="Free-form note.")
+    createdAt: datetime = Field(description="Creation timestamp.")
+
+
+class IncomePlanCreate(BaseModel):
+    """Payload for planning income."""
+
+    month: date = Field(description="Target month; normalised to the first day.")
+    incomeType: IncomeType = Field(description="dividend, coupon, interest or other.")
+    assetId: int = Field(description="Income source position.")
+    currency: str | None = Field(
+        default=None,
+        pattern=CURRENCY_PATTERN,
+        description="Defaults to the position currency.",
+    )
+    amountPerUnit: float = Field(gt=0, description="Planned income per one unit.")
+    taxRate: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Income tax rate; defaults to the user's setting.",
+    )
+    note: str | None = Field(default=None, max_length=512)
+
+
+class IncomePlanUpdate(BaseModel):
+    """Payload for changing a planned income payment."""
+
+    month: date | None = Field(default=None, description="Target month; normalised to the first day.")
+    incomeType: IncomeType | None = None
+    assetId: int | None = Field(default=None, description="Income source position.")
+    currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
+    amountPerUnit: float | None = Field(default=None, gt=0)
+    taxRate: float | None = Field(default=None, ge=0.0, le=1.0)
     status: PlanStatusInput | None = None
     note: str | None = Field(default=None, max_length=512)
 
@@ -526,7 +595,10 @@ class IncomePlanFact(BaseModel):
     month: date = Field(description="Income month (always the first day).")
     incomeType: IncomeType = Field(description="dividend, coupon, interest or other.")
     currency: str = Field(description="Currency of the amounts.")
-    plannedAmount: float | None = Field(default=None, description="Planned amount.")
+    plannedAmount: float | None = Field(default=None, description="Planned amount before tax.")
+    plannedAmountNet: float | None = Field(
+        default=None, description="Planned amount after income tax."
+    )
     actualAmount: float | None = Field(default=None, description="Actual amount received.")
     note: str | None = Field(default=None, description="Free-form note.")
 

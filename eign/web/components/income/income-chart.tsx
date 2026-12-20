@@ -76,11 +76,11 @@ export function IncomeChart({ summary }: { summary: IncomeSummary }) {
           <Tooltip
             formatter={(value, name) => [
               formatMoney(toNumber(value), summary.baseCurrency),
-              name === "planned" ? "Planned" : "Actual",
+              name === "planned" ? "Planned (net)" : "Actual",
             ]}
           />
           <Legend
-            formatter={(value) => (value === "planned" ? "Planned" : "Actual")}
+            formatter={(value) => (value === "planned" ? "Planned (net)" : "Actual")}
             iconType="circle"
           />
           <Bar dataKey="planned" fill="#94a3b8" radius={[3, 3, 0, 0]} isAnimationActive={false} />

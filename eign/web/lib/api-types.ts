@@ -45,10 +45,10 @@ export interface paths {
         head?: never;
         /**
          * Update own settings
-         * @description Change the caller's base currency and risk-free rate.
+         * @description Change the caller's base currency, risk-free rate and income tax rate.
          *
-         *     Both fields are optional; an explicit `null` risk-free rate restores the
-         *     service-wide default.
+         *     All fields are optional; an explicit `null` risk-free rate restores the
+         *     service-wide default, and a null income tax rate restores 13 %.
          */
         patch: operations["update_own_settings_auth_me_patch"];
         trace?: never;
@@ -273,6 +273,54 @@ export interface paths {
          * @description Update a planned trade; the target may be switched between class and asset.
          */
         patch: operations["update_trade_plan_trade_plan__planId__patch"];
+        trace?: never;
+    };
+    "/income-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List planned income
+         * @description Return planned income of the current user with progress from actual income.
+         */
+        get: operations["list_income_plan_income_plan_get"];
+        put?: never;
+        /**
+         * Plan income
+         * @description Plan income of one position for a month.
+         */
+        post: operations["create_income_plan_income_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/income-plan/{planId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a planned income
+         * @description Delete a planned income payment.
+         */
+        delete: operations["delete_income_plan_income_plan__planId__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a planned income
+         * @description Update a planned income payment.
+         */
+        patch: operations["update_income_plan_income_plan__planId__patch"];
         trace?: never;
     };
     "/prices": {
@@ -997,6 +1045,126 @@ export interface components {
             offset: number;
         };
         /**
+         * IncomePlan
+         * @description A planned income payment for a month.
+         */
+        IncomePlan: {
+            /**
+             * Id
+             * @description Database identifier.
+             */
+            id: number;
+            /**
+             * Assetid
+             * @description Income source position.
+             */
+            assetId: number;
+            /**
+             * Month
+             * Format: date
+             * @description Target month (always the first day of the month).
+             */
+            month: string;
+            /**
+             * Incometype
+             * @description dividend, coupon, interest or other.
+             * @enum {string}
+             */
+            incomeType: "dividend" | "coupon" | "interest" | "other";
+            /**
+             * Currency
+             * @description Currency of the planned amount.
+             */
+            currency: string;
+            /**
+             * Amountperunit
+             * @description Planned income per one unit of the position.
+             */
+            amountPerUnit: number;
+            /**
+             * Taxrate
+             * @description Income tax rate applied to this plan (0.13 = 13 %).
+             */
+            taxRate: number;
+            /**
+             * Quantity
+             * @description Current quantity of the position used for the total.
+             */
+            quantity: number;
+            /**
+             * Plannedgross
+             * @description Planned income total before tax.
+             */
+            plannedGross: number;
+            /**
+             * Plannednet
+             * @description Planned income total after income tax.
+             */
+            plannedNet: number;
+            /**
+             * Filled
+             * @description Actual income of the same position, month, type and currency recorded in the income table.
+             */
+            filled: number;
+            /**
+             * Status
+             * @description planned, executed (actual income reached the net target) or cancelled.
+             * @enum {string}
+             */
+            status: "planned" | "executed" | "cancelled";
+            /**
+             * Note
+             * @description Free-form note.
+             */
+            note?: string | null;
+            /**
+             * Createdat
+             * Format: date-time
+             * @description Creation timestamp.
+             */
+            createdAt: string;
+        };
+        /**
+         * IncomePlanCreate
+         * @description Payload for planning income.
+         */
+        IncomePlanCreate: {
+            /**
+             * Month
+             * Format: date
+             * @description Target month; normalised to the first day.
+             */
+            month: string;
+            /**
+             * Incometype
+             * @description dividend, coupon, interest or other.
+             * @enum {string}
+             */
+            incomeType: "dividend" | "coupon" | "interest" | "other";
+            /**
+             * Assetid
+             * @description Income source position.
+             */
+            assetId: number;
+            /**
+             * Currency
+             * @description Defaults to the position currency.
+             */
+            currency?: string | null;
+            /**
+             * Amountperunit
+             * @description Planned income per one unit.
+             */
+            amountPerUnit: number;
+            /**
+             * Taxrate
+             * @description Income tax rate; defaults to the user's setting.
+             */
+            taxRate?: number | null;
+            /** Note */
+            note?: string | null;
+        };
+        /**
          * IncomePlanFact
          * @description Planned and actual income of a position (or of the portfolio) per month.
          */
@@ -1030,9 +1198,14 @@ export interface components {
             currency: string;
             /**
              * Plannedamount
-             * @description Planned amount.
+             * @description Planned amount before tax.
              */
             plannedAmount?: number | null;
+            /**
+             * Plannedamountnet
+             * @description Planned amount after income tax.
+             */
+            plannedAmountNet?: number | null;
             /**
              * Actualamount
              * @description Actual amount received.
@@ -1042,6 +1215,34 @@ export interface components {
              * Note
              * @description Free-form note.
              */
+            note?: string | null;
+        };
+        /**
+         * IncomePlanUpdate
+         * @description Payload for changing a planned income payment.
+         */
+        IncomePlanUpdate: {
+            /**
+             * Month
+             * @description Target month; normalised to the first day.
+             */
+            month?: string | null;
+            /** Incometype */
+            incomeType?: ("dividend" | "coupon" | "interest" | "other") | null;
+            /**
+             * Assetid
+             * @description Income source position.
+             */
+            assetId?: number | null;
+            /** Currency */
+            currency?: string | null;
+            /** Amountperunit */
+            amountPerUnit?: number | null;
+            /** Taxrate */
+            taxRate?: number | null;
+            /** Status */
+            status?: ("planned" | "cancelled") | null;
+            /** Note */
             note?: string | null;
         };
         /**
@@ -1831,6 +2032,11 @@ export interface components {
              */
             riskFreeRate?: number | null;
             /**
+             * Incometaxrate
+             * @description Income tax rate applied to planned income (0.13 = 13 %).
+             */
+            incomeTaxRate: number;
+            /**
              * Lastloginat
              * @description Last successful sign-in, or null.
              */
@@ -1869,6 +2075,11 @@ export interface components {
              * @description Annual risk-free rate; null restores the service default.
              */
             riskFreeRate?: number | null;
+            /**
+             * Incometaxrate
+             * @description Income tax rate; null restores the default 13%.
+             */
+            incomeTaxRate?: number | null;
         };
         /**
          * UserUpdate
@@ -2595,6 +2806,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TradePlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_income_plan_income_plan_get: {
+        parameters: {
+            query?: {
+                month?: string | null;
+                status?: ("planned" | "executed" | "cancelled") | null;
+                assetId?: number | null;
+                incomeType?: ("dividend" | "coupon" | "interest" | "other") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomePlan"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_income_plan_income_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncomePlanCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomePlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_income_plan_income_plan__planId__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                planId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_income_plan_income_plan__planId__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                planId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncomePlanUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomePlan"];
                 };
             };
             /** @description Validation Error */

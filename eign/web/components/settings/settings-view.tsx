@@ -20,6 +20,10 @@ function initialRate(user: CurrentUser): string {
     : "";
 }
 
+function initialPercent(value: number): string {
+  return String(Math.round(value * 10000) / 100);
+}
+
 function numberOrNull(value: string): number | null {
   const trimmed = value.trim();
   if (trimmed === "") return null;
@@ -37,6 +41,7 @@ export function SettingsView({
   const router = useRouter();
   const [currency, setCurrency] = useState(user.baseCurrency);
   const [rate, setRate] = useState(() => initialRate(user));
+  const [taxRate, setTaxRate] = useState(() => initialPercent(user.incomeTaxRate));
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -47,7 +52,10 @@ export function SettingsView({
   const rateChanged =
     (rateFraction === null) !== (storedRate === null) ||
     Math.abs((rateFraction ?? 0) - (storedRate ?? 0)) > 1e-9;
-  const changed = currency !== user.baseCurrency || rateChanged;
+  const taxValue = numberOrNull(taxRate);
+  const taxFraction = taxValue === null ? 0.13 : taxValue / 100;
+  const taxChanged = Math.abs(taxFraction - user.incomeTaxRate) > 1e-9;
+  const changed = currency !== user.baseCurrency || rateChanged || taxChanged;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -58,12 +66,17 @@ export function SettingsView({
       setError("Enter the annual rate in percent, for example 16.");
       return;
     }
+    if (taxValue !== null && (taxValue < 0 || taxValue > 100)) {
+      setError("Enter the income tax rate in percent from 0 to 100.");
+      return;
+    }
 
     setSaving(true);
     try {
       await patchJson("/auth/me", {
         baseCurrency: currency,
         riskFreeRate: rateValue === null ? null : rateValue / 100,
+        incomeTaxRate: taxValue === null ? null : taxValue / 100,
       });
       setSaved(true);
       router.refresh();
@@ -86,7 +99,7 @@ export function SettingsView({
 
       <SectionCard
         title="Portfolio"
-        description="Base currency and the rate used by the Sharpe and Sortino ratios"
+        description="Base currency, risk-free rate and income tax rate"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <FormError message={error} />
@@ -129,6 +142,19 @@ export function SettingsView({
                 onChange={(event) => setRate(event.target.value)}
                 inputMode="decimal"
                 placeholder="16"
+              />
+            </Field>
+            <Field
+              label="Income tax rate, %"
+              htmlFor="settings-tax-rate"
+              hint={`Currently ${(user.incomeTaxRate * 100).toFixed(2)} %; applied to planned income after tax. Empty uses 13 %.`}
+            >
+              <Input
+                id="settings-tax-rate"
+                value={taxRate}
+                onChange={(event) => setTaxRate(event.target.value)}
+                inputMode="decimal"
+                placeholder="13"
               />
             </Field>
           </div>

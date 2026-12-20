@@ -54,6 +54,10 @@ class User(Base):
             "risk_free_rate IS NULL OR (risk_free_rate >= -1 AND risk_free_rate <= 10)",
             name="ck_users_risk_free_rate",
         ),
+        CheckConstraint(
+            "income_tax_rate >= 0 AND income_tax_rate <= 1",
+            name="ck_users_income_tax_rate",
+        ),
         {"schema": SCHEMA},
     )
 
@@ -66,6 +70,10 @@ class User(Base):
     )
     # Annual risk-free rate for Sharpe/Sortino; NULL keeps the service default.
     risk_free_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    # Income tax rate applied to planned income (0.13 = 13 %).
+    income_tax_rate: Mapped[Decimal] = mapped_column(
+        Numeric(6, 4), nullable=False, server_default=text("0.13")
+    )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -311,6 +319,63 @@ class TradePlan(Base):
     quantity: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     # Stored status is only `planned` or `cancelled`; `executed` is derived
     # from the trades of the month when the plan is read.
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'planned'")
+    )
+    note: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class IncomePlan(Base):
+    """Planned income of a position for a month."""
+
+    __tablename__ = "income_plan"
+    __table_args__ = (
+        CheckConstraint(
+            "income_type IN ('dividend', 'coupon', 'interest', 'other')",
+            name="ck_income_plan_type",
+        ),
+        CheckConstraint(
+            "status IN ('planned', 'cancelled')", name="ck_income_plan_status"
+        ),
+        CheckConstraint(
+            "amount_per_unit > 0", name="ck_income_plan_amount_positive"
+        ),
+        CheckConstraint(
+            "tax_rate >= 0 AND tax_rate <= 1", name="ck_income_plan_tax_rate"
+        ),
+        UniqueConstraint(
+            "owner_id",
+            "asset_id",
+            "month",
+            "income_type",
+            name="uq_income_plan_owner_asset_month_type",
+        ),
+        Index("ix_income_plan_owner_month", "owner_id", "month"),
+        Index("ix_income_plan_asset_month", "asset_id", "month"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"), nullable=False
+    )
+    asset_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{SCHEMA}.assets.id", ondelete="CASCADE"), nullable=False
+    )
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    income_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    currency: Mapped[str] = mapped_column(
+        CHAR(3), nullable=False, server_default=text("'RUB'")
+    )
+    amount_per_unit: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(
+        Numeric(6, 4), nullable=False, server_default=text("0.13")
+    )
+    # Stored status is only `planned` or `cancelled`; `executed` is derived
+    # from actual income rows of the month when the plan is read.
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'planned'")
     )

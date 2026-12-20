@@ -47,6 +47,8 @@ def test_create_list_update_delete(
     body = created.json()
     assert body["month"] == "2026-01-01"
     assert body["currency"] == "RUB"
+    assert body["plannedAmount"] == 1000
+    assert body["plannedAmountNet"] == 870
     assert body["actualAmount"] is None
 
     listed = client.get("/income", headers=admin).json()
@@ -128,7 +130,7 @@ def test_summary_groups_months_and_converts_currency(
 
     without_rate = _summary(client, admin)
     assert without_rate["unconvertedCount"] == 1
-    assert without_rate["plannedYearToDate"] == 1500.0
+    assert without_rate["plannedYearToDate"] == 1305.0
     assert without_rate["actualYearToDate"] == 900.0
 
     rate = client.post(
@@ -140,11 +142,17 @@ def test_summary_groups_months_and_converts_currency(
 
     with_rate = _summary(client, admin)
     assert with_rate["unconvertedCount"] == 0
-    assert with_rate["plannedYearToDate"] == 2300.0
+    assert with_rate["plannedYearToDate"] == 2001.0
     months = {item["month"]: item for item in with_rate["months"]}
     assert months["2026-01-01"]["actualBase"] == 900.0
-    assert months["2026-02-01"]["plannedBase"] == 1300.0
+    assert months["2026-02-01"]["plannedBase"] == 1131.0
     assert months["2026-02-01"]["planCount"] == 2
+
+    client.patch("/auth/me", headers=admin, json={"incomeTaxRate": 0.0})
+    gross = _summary(client, admin)
+    assert gross["plannedYearToDate"] == 2300.0
+    months = {item["month"]: item for item in gross["months"]}
+    assert months["2026-02-01"]["plannedBase"] == 1300.0
 
 
 def test_dashboard_shows_year_to_date_income(
@@ -164,7 +172,7 @@ def test_dashboard_shows_year_to_date_income(
 
     summary = client.get("/portfolio/summary", headers=admin).json()
     assert summary["incomeYearToDate"] == 800.0
-    assert summary["incomePlanYearToDate"] == 1000.0
+    assert summary["incomePlanYearToDate"] == 870.0
 
 
 def test_income_is_included_in_performance(

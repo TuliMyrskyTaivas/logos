@@ -94,19 +94,24 @@ def test_user_can_change_own_settings(
     updated = client.patch(
         "/auth/me",
         headers=admin,
-        json={"baseCurrency": "usd", "riskFreeRate": 0.16},
+        json={"baseCurrency": "usd", "riskFreeRate": 0.16, "incomeTaxRate": 0.15},
     )
     assert updated.status_code == 200
     body = updated.json()
     assert body["baseCurrency"] == "USD"
     assert body["riskFreeRate"] == 0.16
+    assert body["incomeTaxRate"] == 0.15
 
     persisted = client.get("/auth/me", headers=admin).json()
     assert persisted["baseCurrency"] == "USD"
     assert persisted["riskFreeRate"] == 0.16
+    assert persisted["incomeTaxRate"] == 0.15
 
-    cleared = client.patch("/auth/me", headers=admin, json={"riskFreeRate": None})
+    cleared = client.patch(
+        "/auth/me", headers=admin, json={"riskFreeRate": None, "incomeTaxRate": None}
+    )
     assert cleared.json()["riskFreeRate"] is None
+    assert cleared.json()["incomeTaxRate"] == 0.13
     assert cleared.json()["baseCurrency"] == "USD"
 
 
@@ -119,6 +124,14 @@ def test_settings_reject_invalid_values(
     )
     assert (
         client.patch("/auth/me", headers=admin, json={"riskFreeRate": 11}).status_code
+        == 422
+    )
+    assert (
+        client.patch("/auth/me", headers=admin, json={"incomeTaxRate": 1.5}).status_code
+        == 422
+    )
+    assert (
+        client.patch("/auth/me", headers=admin, json={"incomeTaxRate": -0.1}).status_code
         == 422
     )
 

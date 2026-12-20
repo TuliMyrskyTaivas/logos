@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
 from ..database import get_frontend_db
+from ..income_tax import net_of_income_tax
 from ..models import Asset as AssetModel
 from ..models import IncomePlanFact as IncomeModel
 from ..models import User as UserModel
@@ -35,7 +36,12 @@ def _money(value: Decimal) -> float:
     return float(value.quantize(MONEY, rounding=ROUND_HALF_UP))
 
 
-def _to_api(row: IncomeModel) -> IncomePlanFact:
+def _to_api(row: IncomeModel, income_tax_rate: Decimal) -> IncomePlanFact:
+    planned_net = (
+        net_of_income_tax(row.planned_amount, income_tax_rate)
+        if row.planned_amount is not None
+        else None
+    )
     return IncomePlanFact(
         id=row.id,
         assetId=row.asset_id,
@@ -45,6 +51,7 @@ def _to_api(row: IncomeModel) -> IncomePlanFact:
         plannedAmount=(
             float(row.planned_amount) if row.planned_amount is not None else None
         ),
+        plannedAmountNet=float(planned_net) if planned_net is not None else None,
         actualAmount=float(row.actual_amount) if row.actual_amount is not None else None,
         note=row.note,
     )
@@ -165,7 +172,7 @@ def list_income(
         ).scalar_one()
         rows = session.execute(stmt.limit(limit).offset(offset)).scalars().all()
         return IncomePage(
-            items=[_to_api(row) for row in rows],
+            items=[_to_api(row, user.income_tax_rate) for row in rows],
             total=total,
             limit=limit,
             offset=offset,
@@ -174,7 +181,7 @@ def list_income(
     if offset:
         stmt = stmt.offset(offset)
     rows = session.execute(stmt).scalars().all()
-    return [_to_api(row) for row in rows]
+    return [_to_api(row, user.income_tax_rate) for row in rows]
 
 
 @router.get("/summary", response_model=IncomeSummary, summary="Plan/fact summary by month")
@@ -187,7 +194,12 @@ def get_income_summary(
     base_currency = (user.base_currency or "RUB").strip().upper()
     report_year = year or date.today().year
     totals, unconverted = income_monthly_totals(
-        session, user.id, base_currency, year=report_year, as_of=date.today()
+        session,
+        user.id,
+        base_currency,
+        year=report_year,
+        as_of=date.today(),
+        income_tax_rate=user.income_tax_rate,
     )
 
     return IncomeSummary(
@@ -258,7 +270,7 @@ def create_income(
     session.add(row)
     session.commit()
     session.refresh(row)
-    return _to_api(row)
+    return _to_api(row, user.income_tax_rate)
 
 
 @router.patch("/{incomeId}", response_model=IncomePlanFact, summary="Correct an income row")
@@ -310,7 +322,7 @@ def update_income(
 
     session.commit()
     session.refresh(row)
-    return _to_api(row)
+    return _to_api(row, user.income_tax_rate)
 
 
 @router.delete(

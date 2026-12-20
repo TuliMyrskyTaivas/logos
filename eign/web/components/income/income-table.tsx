@@ -127,8 +127,8 @@ export function IncomeTable({
           </span>
         ),
       }),
-      columnHelper.accessor("plannedAmount", {
-        header: "Planned",
+      columnHelper.accessor("plannedAmountNet", {
+        header: "Planned, net",
         cell: (info) =>
           info.getValue() == null
             ? "—"
