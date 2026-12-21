@@ -2559,6 +2559,33 @@ components:
           - type: 'null'
           title: Valuebase
           description: Value in the base currency.
+        fullReturn:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Fullreturn
+          description: 'Full return ratio: (open value + sale proceeds + actual income − all purchase
+            costs) / all purchase costs.'
+        fullReturnBase:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Fullreturnbase
+          description: Full return profit in the base currency.
+        realizedReturn:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Realizedreturn
+          description: 'Realized return ratio: (sale proceeds + income attributable to sold units − cost
+            of sold units) / cost of sold units; when nothing was sold, actual income / all purchase costs.'
+        realizedReturnBase:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Realizedreturnbase
+          description: Realized return profit in the base currency, or actual income when nothing was
+            sold.
         custodians:
           items:
             type: string

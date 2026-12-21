@@ -12,6 +12,7 @@ from ..database import get_frontend_db
 from ..models import User as UserModel
 from ..performance import empty_performance
 from ..reporting import income_monthly_totals, load_performance, load_snapshots
+from ..returns import PositionReturnSummary, load_position_returns
 from ..schemas import (
     MonthlyPerformance,
     Performance,
@@ -40,7 +41,10 @@ def _ratio(value: float | None) -> float | None:
     return round(value, 6) if value is not None else None
 
 
-def _position(item: GroupedPositionValuation) -> PortfolioPosition:
+def _position(
+    item: GroupedPositionValuation,
+    returns: PositionReturnSummary | None = None,
+) -> PortfolioPosition:
     assets = item.assets
     asset = assets[0]
     price = item.price
@@ -67,6 +71,12 @@ def _position(item: GroupedPositionValuation) -> PortfolioPosition:
         priceSource=price.source if price is not None else None,
         value=_money(item.value),
         valueBase=_money(item.value_base),
+        fullReturn=_ratio(returns.full_return if returns is not None else None),
+        fullReturnBase=_money(returns.full_return_base if returns is not None else None),
+        realizedReturn=_ratio(returns.realized_return if returns is not None else None),
+        realizedReturnBase=_money(
+            returns.realized_return_base if returns is not None else None
+        ),
         custodians=custodians,
         priced=item.priced,
         unpricedReason=item.unpriced_reason,
@@ -85,6 +95,14 @@ def get_portfolio_summary(
     """
     valuation = value_portfolio(session, user.id, user.base_currency, date.today())
     grouped_positions = aggregate_positions(valuation.positions)
+    returns = load_position_returns(
+        session,
+        user.id,
+        valuation,
+        grouped_positions,
+        base_currency=valuation.base_currency,
+        as_of=valuation.as_of,
+    )
 
     by_class = [
         PortfolioClassSummary(
@@ -114,7 +132,10 @@ def get_portfolio_summary(
         asOf=valuation.as_of,
         totalValue=_money(valuation.total) or 0.0,
         byClass=by_class,
-        positions=[_position(item) for item in grouped_positions],
+        positions=[
+            _position(item, returns.get(tuple(asset.id for asset in item.assets)))
+            for item in grouped_positions
+        ],
         unpricedCount=sum(1 for item in grouped_positions if not item.priced),
         incomeYearToDate=_money(income_actual) or 0.0,
         incomePlanYearToDate=_money(income_planned) or 0.0,

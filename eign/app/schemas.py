@@ -488,6 +488,31 @@ class PortfolioPosition(BaseModel):
     )
     value: float | None = Field(default=None, description="Value in the position currency.")
     valueBase: float | None = Field(default=None, description="Value in the base currency.")
+    fullReturn: float | None = Field(
+        default=None,
+        description=(
+            "Full return ratio: (open value + sale proceeds + actual income − "
+            "all purchase costs) / all purchase costs."
+        ),
+    )
+    fullReturnBase: float | None = Field(
+        default=None, description="Full return profit in the base currency."
+    )
+    realizedReturn: float | None = Field(
+        default=None,
+        description=(
+            "Realized return ratio: (sale proceeds + income attributable to sold "
+            "units − cost of sold units) / cost of sold units; when nothing was "
+            "sold, actual income / all purchase costs."
+        ),
+    )
+    realizedReturnBase: float | None = Field(
+        default=None,
+        description=(
+            "Realized return profit in the base currency, or actual income when "
+            "nothing was sold."
+        ),
+    )
     custodians: list[str] = Field(
         default_factory=list, description="Brokers or storage places of the merged positions."
     )

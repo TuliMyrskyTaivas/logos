@@ -141,8 +141,9 @@ When `MIMIR_SERVER_CERT_FILE`, `MIMIR_SERVER_KEY_FILE` and
 
 Eign (Old Norse *eign* — "property, holding, asset") manages a private
 investment portfolio: current valuation, asset allocation, performance and risk
-metrics, trade history, trade planning, income plan/fact and portfolio goals.
-Requirements are in [`eign/spec.md`](eign/spec.md), the design is in
+metrics, trade history, trade and income planning (income is planned per unit
+with a tax rate), income plan/fact and portfolio goals. Requirements are in
+[`eign/spec.md`](eign/spec.md), the design is in
 [`eign/architecture.md`](eign/architecture.md).
 
 ### How it is built
@@ -180,17 +181,18 @@ as unpriced instead of silently valued at zero.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/auth/me` | current user (created as admin on the very first request) |
-| PATCH | `/auth/me` | own settings: base currency and risk-free rate |
+| GET | `/auth/me` | current user and portfolio settings (created as admin on the very first request) |
+| PATCH | `/auth/me` | own settings: base currency, risk-free rate and income tax rate (null resets the rate to 13 %) |
 | GET/POST | `/users`, PATCH/DELETE `/users/{id}` | user management (admin only) |
 | GET | `/asset-classes` | asset class dictionary |
-| GET/POST | `/assets`, GET/PATCH/DELETE `/assets/{id}` | positions |
-| GET/POST | `/trades`, PATCH/DELETE `/trades/{id}` | trades; the position is recalculated (weighted average cost) |
+| GET/POST | `/assets`, GET/PATCH/DELETE `/assets/{id}` | positions; the list supports filters, sorting and optional pagination |
+| GET/POST | `/trades`, PATCH/DELETE `/trades/{id}` | trades; the position is recalculated (weighted average cost); the list supports filters, sorting and optional pagination |
 | GET/POST | `/trade-plan`, PATCH/DELETE `/trade-plan/{id}` | planned trades with cumulative execution against the month's trades |
-| GET/POST | `/income`, PATCH/DELETE `/income/{id}` | income plan/fact per position and month |
-| GET | `/income/summary` | plan/fact per month of a year in the base currency |
+| GET/POST | `/income-plan`, PATCH/DELETE `/income-plan/{planId}` | planned income per position and month: per-unit amount, tax rate, derived gross/net and progress from actual income |
+| GET/POST | `/income`, PATCH/DELETE `/income/{id}` | income plan/fact per position and month; `plannedAmountNet` is shown after the user's income tax; the list supports filters, search, sorting and optional pagination |
+| GET | `/income/summary` | plan/fact per month of a year in the base currency; planned totals are net of income tax and include active income plans |
 | POST | `/prices` | manual quote for an instrument |
-| GET | `/portfolio/summary` | current value, allocation by class, unpriced positions, income YTD |
+| GET | `/portfolio/summary` | current value, allocation by class, unpriced positions, income and planned income YTD (planned after tax) |
 | GET | `/portfolio/performance` | TWR, XIRR, annualised volatility, max drawdown, Sharpe/Sortino |
 | GET/PUT | `/goals` | target value (fiat or metal), target allocation, target return |
 | GET | `/goals/progress` | progress against value, allocation and return targets |
@@ -198,11 +200,51 @@ as unpriced instead of silently valued at zero.
 | GET | `/valuations/latest` | latest snapshot |
 | GET | `/health` | liveness probe |
 
+List endpoints `/assets`, `/trades` and `/income` support server-side filtering,
+sorting and optional pagination: with `limit` (1..1000) they return
+`{items, total, limit, offset}`, without `limit` they keep returning a plain
+array.
+
+### Importing a VTB broker report
+
+`eign/import_vtb_broker_report.py` imports trades and income (dividends, coupons
+and ZPIF payouts) from a VTB Excel report through the Eign API. It is idempotent,
+restores opening balances for the first report and accepts consecutive yearly
+reports:
+
+```powershell
+cd eign
+..\.venv\Scripts\python.exe import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
+..\.venv\Scripts\python.exe import_vtb_broker_report.py --input ..\2025.xlsx
+```
+
+`--input` is required; `--api-url`, `--login` and `--dry-run` are optional
+(`--help` prints the full usage).
+
+### Importing an Alfa-Bank broker report
+
+`eign/import_alpha_broker_report.py` imports trades and income (dividends and
+ZPIF payouts) from an Alfa-Bank Excel report through the Eign API. Positions are
+created under custodian `Альфа-Банк` and matched only within that custodian, so
+the same ISIN held at another broker stays a separate position. Promotional
+cash payments are skipped; the import is idempotent and restores opening
+balances for consecutive yearly reports:
+
+```powershell
+cd eign
+..\.venv\Scripts\python.exe import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
+..\.venv\Scripts\python.exe import_alpha_broker_report.py --input ..\alpha-2025.xlsx
+```
+
+`--input` is required; `--api-url`, `--login` and `--dry-run` are optional
+(`--help` prints the full usage).
+
 ### Database Schema
 
-All Eign tables live in the `eign` schema: `users`, `asset_classes`, `assets`,
-`trades`, `trade_plan`, `income_plan_fact`, `goals`, `goal_allocations`,
-`valuations`, `valuation_items`, `prices`.
+All Eign tables live in the `eign` schema: `users` (with `income_tax_rate`,
+default 13 %), `asset_classes`, `assets`, `trades`, `trade_plan`, `income_plan`,
+`income_plan_fact`, `goals`, `goal_allocations`, `valuations`, `valuation_items`,
+`prices`.
 
 ### Background jobs
 
@@ -219,14 +261,20 @@ disables it):
 
 The Next.js (App Router) application in [`eign/web`](eign/web) renders the
 portfolio screens: `/portfolio/summary` (valuation, allocation, performance and
-risk metrics), `/assets` (positions with create/edit/delete), `/trades` (trade
-history, registration and corrections with position recalculation), `/plan`
-(monthly trade plan with progress from the month's trades), `/income` (income
-plan/fact per year with execution to date) and `/goals` (target value in a
-currency or grams of metal, target return and target allocation). Administrators
+risk metrics; zero-quantity positions are hidden), `/assets` (positions with
+create/edit/delete; zero-quantity positions are hidden while their history
+stays in the database), `/trades` (trade history, registration and corrections
+with position recalculation), `/plan` (monthly financial plan: trade plans and
+income plans with per-unit amount, tax rate and progress from actual income),
+`/income` (income plan/fact per year with execution to date; planned amounts
+are shown net of income tax and include active income plans) and `/goals`
+(target value in a currency or grams of metal, target return and target
+allocation). Positions, trades and income tables use server-side pagination
+(10/25/50/100 rows, default 50; the selected page size is stored per page in
+`localStorage`), with filters and sorting kept in the URL. Administrators
 additionally get `/users` to create accounts and manage roles, and everyone gets
-`/settings` for the base currency and risk-free rate of their own portfolio. The
-root `/` redirects to the summary.
+`/settings` for the base currency, risk-free rate and income tax rate of their
+own portfolio. The root `/` redirects to the summary.
 
 - Server components call the API at `EIGN_API_URL` and forward the identity
   headers set by nginx (`X-Client-CN` / `X-SSL-Client-Verify`). Mutations and

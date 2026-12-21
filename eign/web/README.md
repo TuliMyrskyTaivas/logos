@@ -4,7 +4,7 @@ Next.js (App Router) frontend of the Eign portfolio service.
 
 | Route | Purpose |
 | --- | --- |
-| `/portfolio/summary` | valuation, allocation, performance and risk metrics, positions |
+| `/portfolio/summary` | valuation, allocation, performance and risk metrics, positions with full and realized returns |
 | `/assets` | positions: table with sorting/search/class filter, create, edit, delete |
 | `/trades` | trade history with filters, register, correct and delete trades |
 | `/income` | income plan/fact per year: totals, execution to date, monthly chart, rows CRUD; planned amounts are shown net of income tax |
@@ -77,8 +77,13 @@ are migrated deliberately.
 > auto-reset when that identity changes. `data: [...rows]` therefore produces an
 > endless render loop: the first interaction (a click, typing in the search
 > field) freezes the tab, with tens of thousands of DOM mutations per second.
-> Pass the memoised array itself and keep `autoResetPageIndex: false` while
-> pagination is not used.
+> Pass the memoised array itself and keep `autoResetPageIndex: false`: paging is
+> server-side (`limit`/`offset`, page state in the URL) and the table must not
+> reset its own page index.
+
+Positions, trades and income lists use server-side pagination (10/25/50/100
+rows, default 50; the selected page size is stored per page in `localStorage`),
+with search, filters and sorting mirrored in the query string.
 
 ## Layout
 
@@ -91,20 +96,20 @@ app/
 ├── portfolio/summary/      # page, loading skeleton, error boundary
 ├── assets/                 # positions page (+ loading, error)
 ├── trades/                 # trades page (+ loading, error)
-├── plan/                   # trade plan page (+ loading, error); month via ?month=
-├── income/                 # income page (+ loading, error); year via ?year=
+├── plan/                   # financial plan page (+ loading, error); month via ?month=
+├── income/                 # income page (+ loading, error); year via ?year=, page/size
 ├── goals/                  # goals page (+ loading, error)
 ├── users/                  # users page (+ loading, error); admin only
 └── settings/               # settings page (+ loading, error)
 components/
 ├── assets/                 # table, form and view of positions
 ├── trades/                 # table, form and view of trades
-├── plan/                   # plan table with progress bars, form and view
+├── plan/                   # trade/income plan tables, forms and view
 ├── income/                 # table, form, view and plan-vs-fact chart
 ├── goals/                  # goal form and allocation comparison
 ├── users/                  # accounts table and creation form
 ├── settings/               # portfolio settings form and account block
-├── ui/                     # button, field, modal, card, table, alert
+├── ui/                     # button, field, modal, card, table, alert, pagination
 ├── nav.tsx                 # section navigation
 └── ...                     # KPI cards, charts, positions table
 lib/
@@ -114,6 +119,9 @@ lib/
 ├── api-types.ts            # generated from openapi.yaml
 ├── identity.ts             # nginx headers and the development fallback
 ├── session.ts              # identity + GET /auth/me
+├── income.ts               # shared INCOME_TYPES and labels
+├── pagination.ts           # page size options and query-string helpers
+├── use-table-query.ts      # sync table state with the URL
 ├── format.ts               # Intl money/percent/date formatting
 ├── metrics.ts              # metric tone and unpriced reasons
 └── utils.ts                # cn()

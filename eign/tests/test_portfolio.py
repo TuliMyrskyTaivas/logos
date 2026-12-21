@@ -14,6 +14,32 @@ def _summary(client: TestClient, headers: dict[str, str]) -> dict[str, Any]:
     return response.json()
 
 
+def _trade(
+    client: TestClient,
+    headers: dict[str, str],
+    asset_id: int,
+    *,
+    trade_type: str = "BUY",
+    quantity: float = 10,
+    price: float = 100,
+    fee: float = 0,
+    trade_date: str = "2025-01-15",
+) -> None:
+    response = client.post(
+        "/trades",
+        headers=headers,
+        json={
+            "assetId": asset_id,
+            "tradeType": trade_type,
+            "tradeDate": trade_date,
+            "quantity": quantity,
+            "price": price,
+            "fee": fee,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+
 def test_summary_uses_the_manual_position_price(
     client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
 ) -> None:
@@ -171,6 +197,135 @@ def test_metal_base_currency_converts_the_portfolio(
     assert summary["unpricedCount"] == 0
     assert summary["totalValue"] == 5.0
     assert summary["positions"][0]["valueBase"] == 5.0
+
+
+def test_position_full_and_realized_returns(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="SBER")
+    _trade(client, admin, asset["id"], quantity=20, price=100, fee=100)
+    _trade(
+        client,
+        admin,
+        asset["id"],
+        trade_type="SELL",
+        quantity=5,
+        price=210,
+        fee=10,
+        trade_date="2025-02-15",
+    )
+    income = client.post(
+        "/income",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "month": "2025-03-10",
+            "incomeType": "dividend",
+            "actualAmount": 100,
+        },
+    )
+    assert income.status_code == 201, income.text
+
+    position = _summary(client, admin)["positions"][0]
+    assert position["fullReturnBase"] == 2190.0
+    assert position["fullReturn"] == round(2190 / 2100, 6)
+    assert position["realizedReturnBase"] == 515.0
+    assert position["realizedReturn"] == round(515 / 525, 6)
+
+
+def test_returns_merge_across_custodians_and_exclude_unpriced_open_value(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    first = asset_factory(name="ROSN", ticker="ROSN", custodian="Broker A")
+    second = asset_factory(name="ROSN", ticker="ROSN", custodian="Broker B")
+    _trade(client, admin, first["id"], quantity=10, price=100)
+    _trade(client, admin, second["id"], quantity=30, price=300)
+    for asset in (first, second):
+        updated = client.patch(
+            f"/assets/{asset['id']}", headers=admin, json={"currentPrice": 200}
+        )
+        assert updated.status_code == 200, updated.text
+    for asset, amount in ((first, 50), (second, 25)):
+        income = client.post(
+            "/income",
+            headers=admin,
+            json={
+                "assetId": asset["id"],
+                "month": "2025-03-10",
+                "incomeType": "dividend",
+                "actualAmount": amount,
+            },
+        )
+        assert income.status_code == 201, income.text
+
+    position = _summary(client, admin)["positions"][0]
+    assert position["fullReturnBase"] == -1925.0
+    assert position["fullReturn"] == round(-1925 / 10000, 6)
+    assert position["realizedReturnBase"] == 75.0
+    assert position["realizedReturn"] == round(75 / 10000, 6)
+
+    cleared = client.patch(
+        f"/assets/{first['id']}", headers=admin, json={"currentPrice": None}
+    )
+    assert cleared.status_code == 200
+    no_price = _summary(client, admin)["positions"][0]
+    assert no_price["fullReturn"] is None
+    assert no_price["fullReturnBase"] is None
+    assert no_price["realizedReturnBase"] == 75.0
+
+
+def test_income_without_sales_shows_income_based_realized_return(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="SBER")
+    _trade(client, admin, asset["id"], quantity=10, price=100)
+    updated = client.patch(
+        f"/assets/{asset['id']}", headers=admin, json={"currentPrice": 150}
+    )
+    assert updated.status_code == 200
+    income = client.post(
+        "/income",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "month": "2025-03-10",
+            "incomeType": "dividend",
+            "actualAmount": 100,
+        },
+    )
+    assert income.status_code == 201, income.text
+
+    position = _summary(client, admin)["positions"][0]
+    assert position["fullReturnBase"] == 600.0
+    assert position["fullReturn"] == 0.6
+    assert position["realizedReturnBase"] == 100.0
+    assert position["realizedReturn"] == 0.1
+
+
+def test_returns_use_manual_average_price_and_convert_profit_to_base(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(
+        name="AAPL",
+        currency="USD",
+        quantity=10,
+        avgPurchasePrice=10,
+        currentPrice=12,
+    )
+
+    without_rate = _summary(client, admin)["positions"][0]
+    assert without_rate["fullReturn"] == 0.2
+    assert without_rate["fullReturnBase"] is None
+
+    rate = client.post(
+        "/prices",
+        headers=admin,
+        json={"instrument": "USD", "instrumentType": "currency", "price": 80},
+    )
+    assert rate.status_code == 201
+    with_rate = _summary(client, admin)["positions"][0]
+    assert with_rate["fullReturnBase"] == 1600.0
+    assert with_rate["realizedReturn"] is None
 
 
 def test_identical_positions_at_different_custodians_merge_in_summary(

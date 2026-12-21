@@ -147,7 +147,7 @@ export default async function PortfolioSummaryPage() {
 
       <SectionCard
         title="Positions"
-        description={`${openPositions.length} position${openPositions.length === 1 ? "" : "s"} in the portfolio`}
+        description={`${openPositions.length} position${openPositions.length === 1 ? "" : "s"} in the portfolio · full return includes actual income; realized return covers sold units`}
       >
         <PositionsTable
           positions={openPositions}

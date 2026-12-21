@@ -1566,6 +1566,26 @@ export interface components {
              */
             valueBase?: number | null;
             /**
+             * Fullreturn
+             * @description Full return ratio: (open value + sale proceeds + actual income − all purchase costs) / all purchase costs.
+             */
+            fullReturn?: number | null;
+            /**
+             * Fullreturnbase
+             * @description Full return profit in the base currency.
+             */
+            fullReturnBase?: number | null;
+            /**
+             * Realizedreturn
+             * @description Realized return ratio: (sale proceeds + income attributable to sold units − cost of sold units) / cost of sold units; when nothing was sold, actual income / all purchase costs.
+             */
+            realizedReturn?: number | null;
+            /**
+             * Realizedreturnbase
+             * @description Realized return profit in the base currency, or actual income when nothing was sold.
+             */
+            realizedReturnBase?: number | null;
+            /**
              * Custodians
              * @description Brokers or storage places of the merged positions.
              */

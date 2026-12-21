@@ -1,6 +1,13 @@
 import type { PortfolioPosition } from "@/lib/types";
-import { formatDate, formatMoney, formatPercent, formatQuantity } from "@/lib/format";
-import { unpricedReasonLabel } from "@/lib/metrics";
+import {
+  formatDate,
+  formatMoney,
+  formatPercent,
+  formatQuantity,
+  formatSignedMoney,
+  isFiniteNumber,
+} from "@/lib/format";
+import { toneClass, toneOf, unpricedReasonLabel } from "@/lib/metrics";
 
 import {
   Table,
@@ -10,6 +17,26 @@ import {
   TableHeaderCell,
   TableRow,
 } from "@/components/ui/table";
+
+function ReturnCell({
+  amount,
+  ratio,
+  currency,
+}: {
+  amount: number | null | undefined;
+  ratio: number | null | undefined;
+  currency: string;
+}) {
+  if (!isFiniteNumber(amount) && !isFiniteNumber(ratio)) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  return (
+    <>
+      <div className={toneClass(toneOf(ratio))}>{formatSignedMoney(amount, currency)}</div>
+      <div className="text-xs text-muted-foreground">{formatPercent(ratio)}</div>
+    </>
+  );
+}
 
 export function PositionsTable({
   positions,
@@ -39,6 +66,8 @@ export function PositionsTable({
           <TableHeaderCell>As of</TableHeaderCell>
           <TableHeaderCell className="text-right">Value, {currency}</TableHeaderCell>
           <TableHeaderCell className="text-right">Weight</TableHeaderCell>
+          <TableHeaderCell className="text-right">Full return</TableHeaderCell>
+          <TableHeaderCell className="text-right">Realized return</TableHeaderCell>
         </TableRow>
       </TableHead>
       <TableBody>
@@ -76,6 +105,20 @@ export function PositionsTable({
               </TableCell>
               <TableCell className="text-right">{formatMoney(position.valueBase, currency)}</TableCell>
               <TableCell className="text-right">{formatPercent(weight)}</TableCell>
+              <TableCell className="text-right">
+                <ReturnCell
+                  amount={position.fullReturnBase}
+                  ratio={position.fullReturn}
+                  currency={currency}
+                />
+              </TableCell>
+              <TableCell className="text-right">
+                <ReturnCell
+                  amount={position.realizedReturnBase}
+                  ratio={position.realizedReturn}
+                  currency={currency}
+                />
+              </TableCell>
             </TableRow>
           );
         })}
