@@ -6,6 +6,7 @@ export type PortfolioClassSummary = components["schemas"]["PortfolioClassSummary
 export type PortfolioPosition = components["schemas"]["PortfolioPosition"];
 export type Performance = components["schemas"]["Performance"];
 export type MonthlyPerformance = components["schemas"]["MonthlyPerformance"];
+export type PriceRefreshResult = components["schemas"]["PriceRefreshResult"];
 export type Asset = components["schemas"]["Asset"];
 export type AssetPage = components["schemas"]["AssetPage"];
 export type AssetClassInfo = components["schemas"]["AssetClassInfo"];

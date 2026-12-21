@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, cast
 from urllib.parse import quote
@@ -97,7 +98,7 @@ def _market_price(marketdata: list[dict[str, Any]]) -> Decimal | None:
     if not marketdata:
         return None
     row = marketdata[0]
-    for field in ("LAST", "LCURRENTPRICE", "MARKETPRICE"):
+    for field in ("LAST", "LCURRENTPRICE"):
         value = row.get(field)
         if value is None:
             continue
@@ -110,16 +111,55 @@ def _market_price(marketdata: list[dict[str, Any]]) -> Decimal | None:
     return None
 
 
+def _previous_close(
+    board: Board,
+    fetcher: TextFetcher,
+    base_url: str,
+    as_of: date,
+) -> Decimal | None:
+    """Return the close of the last trading day before `as_of`."""
+    start = (as_of - timedelta(days=30)).isoformat()
+    end = (as_of - timedelta(days=1)).isoformat()
+    url = (
+        f"{base_url}/iss/history/engines/{quote(board.engine)}/markets/{quote(board.market)}"
+        f"/boards/{quote(board.boardid)}/securities/{quote(board.secid)}.json"
+        f"?iss.meta=off&iss.only=history&from={start}&till={end}"
+    )
+    records = _records(json.loads(fetcher(url)), "history")
+
+    closes: list[tuple[str, Decimal]] = []
+    for record in records:
+        tradedate = str(record.get("TRADEDATE") or "")
+        for field in ("CLOSE", "LEGALCLOSEPRICE"):
+            value = record.get(field)
+            if value is None:
+                continue
+            try:
+                close = Decimal(str(value))
+            except (ArithmeticError, ValueError):
+                continue
+            if close > 0:
+                closes.append((tradedate, close))
+                break
+    if not closes:
+        return None
+    return max(closes, key=lambda item: item[0])[1]
+
+
 def fetch_quote(
     identifier: str,
     *,
     fetcher: TextFetcher = fetch_text,
     base_url: str = DEFAULT_BASE_URL,
+    as_of: date | None = None,
 ) -> PriceQuote | None:
-    """Return the last known price of a MOEX security, or None.
+    """Return the current price of a MOEX security, or its previous close.
 
-    Bonds are quoted in percent of the face value, so the result is converted
-    to a price per unit in the board currency.
+    The last trade price (`LAST` then `LCURRENTPRICE`) is used first; when no
+    current trade price is available, the close of the previous trading day is
+    taken from MOEX ISS history. Bonds are quoted in percent of the face
+    value, so the result is converted to a price per unit in the board
+    currency.
     """
     secid = resolve_secid(identifier, fetcher, base_url)
     if secid is None:
@@ -155,6 +195,10 @@ def fetch_quote(
         "marketdata",
     )
     price = _market_price(marketdata)
+    if price is None:
+        price = _previous_close(
+            board, fetcher, base_url, as_of or date.today()
+        )
     if price is None:
         return None
 

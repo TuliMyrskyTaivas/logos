@@ -882,6 +882,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /prices/refresh:
+    post:
+      tags:
+      - prices
+      summary: Refresh MOEX quotes
+      description: 'Fetch MOEX quotes for the user''s open positions with ticker or ISIN.
+
+
+        The current trade price is used first; when it is unavailable, the close
+
+        of the previous trading day is taken from MOEX ISS history. Quotes are
+
+        stored in the `prices` cache for today, and a same-day manual quote is
+
+        never overwritten.'
+      operationId: refresh_moex_prices_prices_refresh_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceRefreshResult'
   /portfolio/summary:
     get:
       tags:
@@ -2752,6 +2775,38 @@ components:
       - price
       title: PriceCreate
       description: Payload for entering a quote manually.
+    PriceRefreshResult:
+      properties:
+        asOf:
+          type: string
+          format: date
+          title: Asof
+          description: Date of the fetched quotes.
+        instruments:
+          type: integer
+          title: Instruments
+          description: Instruments with ticker or ISIN.
+        stored:
+          type: integer
+          title: Stored
+          description: Quotes stored or updated.
+        skippedManual:
+          type: integer
+          title: Skippedmanual
+          description: Instruments skipped because a manual quote exists for the date.
+        failed:
+          type: integer
+          title: Failed
+          description: Instruments whose quote could not be fetched.
+      type: object
+      required:
+      - asOf
+      - instruments
+      - stored
+      - skippedManual
+      - failed
+      title: PriceRefreshResult
+      description: Result of refreshing MOEX quotes for the user's open positions.
     Trade:
       properties:
         id:

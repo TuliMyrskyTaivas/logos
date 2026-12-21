@@ -343,6 +343,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/prices/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh MOEX quotes
+         * @description Fetch MOEX quotes for the user's open positions with ticker or ISIN.
+         *
+         *     The current trade price is used first; when it is unavailable, the close
+         *     of the previous trading day is taken from MOEX ISS history. Quotes are
+         *     stored in the `prices` cache for today, and a same-day manual quote is
+         *     never overwritten.
+         */
+        post: operations["refresh_moex_prices_prices_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/portfolio/summary": {
         parameters: {
             query?: never;
@@ -1726,6 +1751,38 @@ export interface components {
             priceDate?: string | null;
         };
         /**
+         * PriceRefreshResult
+         * @description Result of refreshing MOEX quotes for the user's open positions.
+         */
+        PriceRefreshResult: {
+            /**
+             * Asof
+             * Format: date
+             * @description Date of the fetched quotes.
+             */
+            asOf: string;
+            /**
+             * Instruments
+             * @description Instruments with ticker or ISIN.
+             */
+            instruments: number;
+            /**
+             * Stored
+             * @description Quotes stored or updated.
+             */
+            stored: number;
+            /**
+             * Skippedmanual
+             * @description Instruments skipped because a manual quote exists for the date.
+             */
+            skippedManual: number;
+            /**
+             * Failed
+             * @description Instruments whose quote could not be fetched.
+             */
+            failed: number;
+        };
+        /**
          * Trade
          * @description A registered buy or sell transaction.
          */
@@ -2999,6 +3056,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_moex_prices_prices_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PriceRefreshResult"];
                 };
             };
         };

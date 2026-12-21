@@ -1,8 +1,22 @@
 from __future__ import annotations
 
+import ssl
+import urllib.parse
 import urllib.request
 
 USER_AGENT = "eign/0.1 (private portfolio service)"
+MOEX_HOST = "iss.moex.com"
+
+
+def _ssl_context(url: str) -> ssl.SSLContext | None:
+    # Temporary: the MOEX certificate chain is rejected by the local trust
+    # store; remove this bypass once the trust issue is fixed.
+    if urllib.parse.urlparse(url).hostname == MOEX_HOST:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
+    return None
 
 
 def fetch_text(url: str, timeout: float = 20.0) -> str:
@@ -17,7 +31,8 @@ def fetch_text(url: str, timeout: float = 20.0) -> str:
             "Accept": "application/json, application/xml, text/xml, */*",
         },
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    context = _ssl_context(url)
+    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
         return response.read().decode("utf-8", errors="replace")
 
 

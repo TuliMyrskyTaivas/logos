@@ -466,6 +466,18 @@ class PriceCreate(BaseModel):
     )
 
 
+class PriceRefreshResult(BaseModel):
+    """Result of refreshing MOEX quotes for the user's open positions."""
+
+    asOf: date = Field(description="Date of the fetched quotes.")
+    instruments: int = Field(description="Instruments with ticker or ISIN.")
+    stored: int = Field(description="Quotes stored or updated.")
+    skippedManual: int = Field(
+        description="Instruments skipped because a manual quote exists for the date."
+    )
+    failed: int = Field(description="Instruments whose quote could not be fetched.")
+
+
 class PortfolioPosition(BaseModel):
     """A position valued at the latest known price."""
 

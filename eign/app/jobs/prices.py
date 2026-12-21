@@ -33,14 +33,21 @@ class RefreshResult:
 
 
 def _fetch_quote(
-    instrument: Instrument, fetcher: TextFetcher, settings: Settings
+    instrument: Instrument,
+    fetcher: TextFetcher,
+    settings: Settings,
+    *,
+    as_of: date | None = None,
 ) -> PriceQuote | None:
     if instrument.instrument_type == "metal":
         return guldvegt.fetch_quote(
             instrument.identifier, base_url=settings.guldvegt_url, fetcher=fetcher
         )
     return moex.fetch_quote(
-        instrument.identifier, fetcher=fetcher, base_url=settings.moex_url
+        instrument.identifier,
+        fetcher=fetcher,
+        base_url=settings.moex_url,
+        as_of=as_of,
     )
 
 
@@ -123,7 +130,7 @@ def refresh_prices(
 
         for instrument in instruments:
             try:
-                quote = _fetch_quote(instrument, fetcher, settings)
+                quote = _fetch_quote(instrument, fetcher, settings, as_of=price_date)
             except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
                 logger.warning(
                     "price fetch failed for %s (%s): %s",

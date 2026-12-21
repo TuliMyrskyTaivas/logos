@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -57,6 +58,49 @@ def test_moex_share_price() -> None:
     assert quote.price == Decimal("286.24000000")
     assert quote.currency == "RUB"
     assert quote.source == "moex"
+
+
+def test_moex_falls_back_to_previous_trading_day_close() -> None:
+    fetcher = FakeFetcher(
+        {
+            "iss/securities.json?q=SBER": {
+                "securities": _table(
+                    ["secid", "isin", "is_traded"],
+                    [["SBER", "RU0009029540", 1]],
+                )
+            },
+            "/iss/securities/SBER.json": {
+                "boards": _table(
+                    ["secid", "boardid", "market", "engine", "is_traded", "is_primary", "currencyid", "unit"],
+                    [["SBER", "TQBR", "shares", "stock", 1, 1, "RUB", "M"]],
+                ),
+                "description": _table(["name", "title", "value"], []),
+            },
+            "only=marketdata": {
+                "marketdata": _table(
+                    ["SECID", "LAST", "LCURRENTPRICE", "MARKETPRICE"],
+                    [["SBER", None, None, 272.21]],
+                )
+            },
+            "only=history": {
+                "history": _table(
+                    ["TRADEDATE", "CLOSE", "LEGALCLOSEPRICE"],
+                    [
+                        ["2026-12-17", 273.43, 273.53],
+                        ["2026-12-18", 270.04, 270.02],
+                    ],
+                )
+            },
+        }
+    )
+
+    quote = moex.fetch_quote("SBER", fetcher=fetcher, as_of=date(2026, 12, 21))
+
+    assert quote is not None
+    assert quote.price == Decimal("270.04000000")
+    assert any("only=history" in url for url in fetcher.calls)
+    assert any("from=2026-11-21" in url for url in fetcher.calls)
+    assert any("till=2026-12-20" in url for url in fetcher.calls)
 
 
 def test_moex_bond_price_is_converted_from_percent_of_face_value() -> None:
