@@ -1357,6 +1357,22 @@ components:
           - type: 'null'
           title: Metalcode
           description: Metal code for METAL positions (XAU, XAG, ...).
+        metalForm:
+          anyOf:
+          - type: string
+            enum:
+            - BULLION
+            - COIN
+            - PAPER
+          - type: 'null'
+          title: Metalform
+          description: 'Form of a METAL position: BULLION, COIN or PAPER.'
+        coinWeight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Coinweight
+          description: Weight of one coin in grams; required for COIN metal positions.
         currency:
           type: string
           title: Currency
@@ -1374,6 +1390,7 @@ components:
           - RUB
           - g
           - oz
+          - coin
           title: Unit
           description: Unit of the quantity.
         avgPurchasePrice:
@@ -1464,6 +1481,7 @@ components:
           - RUB
           - g
           - oz
+          - coin
           title: Unit
           description: Unit of the quantity.
         quantity:
@@ -1493,6 +1511,23 @@ components:
           - type: 'null'
           title: Metalcode
           description: Metal code; required for METAL.
+        metalForm:
+          anyOf:
+          - type: string
+            enum:
+            - BULLION
+            - COIN
+            - PAPER
+          - type: 'null'
+          title: Metalform
+          description: Metal form; required for METAL.
+        coinWeight:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Coinweight
+          description: Weight of one coin in grams; required for COIN metal positions.
         currency:
           type: string
           pattern: ^[A-Z]{3}$
@@ -1580,6 +1615,7 @@ components:
             - RUB
             - g
             - oz
+            - coin
           - type: 'null'
           title: Unit
         quantity:
@@ -1607,6 +1643,22 @@ components:
             maxLength: 8
           - type: 'null'
           title: Metalcode
+        metalForm:
+          anyOf:
+          - type: string
+            enum:
+            - BULLION
+            - COIN
+            - PAPER
+          - type: 'null'
+          title: Metalform
+        coinWeight:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Coinweight
+          description: Weight of one coin in grams; required for COIN metal positions.
         currency:
           anyOf:
           - type: string

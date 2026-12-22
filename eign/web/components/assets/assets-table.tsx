@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import type { Asset, AssetClassInfo, AssetSortField } from "@/lib/types";
 import { formatMoney, formatQuantity } from "@/lib/format";
+import { METAL_CLASS, metalFormLabel } from "@/lib/metal";
 import type { PageSize, SortDirection } from "@/lib/pagination";
 import { useTableQuery } from "@/lib/use-table-query";
 
@@ -38,6 +39,7 @@ export function AssetsTable({
   sizeFromUrl,
   search,
   classId,
+  showZero,
   sortBy,
   sortDir,
   onEdit,
@@ -52,6 +54,7 @@ export function AssetsTable({
   sizeFromUrl: boolean;
   search: string;
   classId: string;
+  showZero: boolean;
   sortBy: AssetSortField;
   sortDir: SortDirection;
   onEdit: (asset: Asset) => void;
@@ -83,7 +86,17 @@ export function AssetsTable({
         header: "Position",
         cell: (info) => {
           const asset = info.row.original;
-          const meta = [asset.ticker, asset.isin, asset.metalCode].filter(Boolean).join(" · ");
+          const meta =
+            asset.assetClassCode === METAL_CLASS
+              ? [
+                  asset.metalCode,
+                  metalFormLabel(asset.metalForm),
+                  asset.coinWeight != null ? `${formatQuantity(asset.coinWeight)} g` : null,
+                  asset.ticker,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : [asset.ticker, asset.isin].filter(Boolean).join(" · ");
           return (
             <div>
               <div className="font-medium">{asset.name}</div>
@@ -194,6 +207,17 @@ export function AssetsTable({
               </option>
             ))}
           </Select>
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-sm text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={showZero}
+            onChange={(event) =>
+              replaceQuery({ showZero: event.target.checked ? "1" : null, page: null })
+            }
+            className="h-4 w-4 cursor-pointer rounded border-border accent-primary"
+          />
+          <span>Show zero-size positions</span>
         </label>
       </div>
 

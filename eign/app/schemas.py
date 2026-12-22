@@ -9,7 +9,8 @@ UserRole = Literal["admin", "user"]
 TradeType = Literal["BUY", "SELL"]
 PlanStatus = Literal["planned", "executed", "cancelled"]
 PlanStatusInput = Literal["planned", "cancelled"]
-AssetUnit = Literal["share", "bond", "unit", "RUB", "g", "oz"]
+AssetUnit = Literal["share", "bond", "unit", "RUB", "g", "oz", "coin"]
+MetalForm = Literal["BULLION", "COIN", "PAPER"]
 PriceInstrumentType = Literal["ticker", "isin", "metal", "currency"]
 IncomeType = Literal["dividend", "coupon", "interest", "other"]
 SortDirection = Literal["asc", "desc"]
@@ -107,6 +108,14 @@ class Asset(BaseModel):
     ticker: str | None = Field(default=None, description="Exchange ticker.")
     isin: str | None = Field(default=None, description="ISIN code.")
     metalCode: str | None = Field(default=None, description="Metal code for METAL positions (XAU, XAG, ...).")
+    metalForm: MetalForm | None = Field(
+        default=None,
+        description="Form of a METAL position: BULLION, COIN or PAPER.",
+    )
+    coinWeight: float | None = Field(
+        default=None,
+        description="Weight of one coin in grams; required for COIN metal positions.",
+    )
     currency: str = Field(description="Currency of the position.")
     quantity: float = Field(description="Units held; derived from trades.")
     unit: AssetUnit = Field(description="Unit of the quantity.")
@@ -142,6 +151,15 @@ class AssetCreate(BaseModel):
     metalCode: str | None = Field(
         default=None, max_length=8, description="Metal code; required for METAL."
     )
+    metalForm: MetalForm | None = Field(
+        default=None,
+        description="Metal form; required for METAL.",
+    )
+    coinWeight: float | None = Field(
+        default=None,
+        gt=0,
+        description="Weight of one coin in grams; required for COIN metal positions.",
+    )
     currency: str = Field(default="RUB", pattern=CURRENCY_PATTERN, description="Currency.")
     avgPurchasePrice: float | None = Field(
         default=None, ge=0, description="Average purchase price per unit."
@@ -164,6 +182,12 @@ class AssetUpdate(BaseModel):
     ticker: str | None = Field(default=None, max_length=32)
     isin: str | None = Field(default=None, max_length=12)
     metalCode: str | None = Field(default=None, max_length=8)
+    metalForm: MetalForm | None = None
+    coinWeight: float | None = Field(
+        default=None,
+        gt=0,
+        description="Weight of one coin in grams; required for COIN metal positions.",
+    )
     currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
     avgPurchasePrice: float | None = Field(
         default=None, ge=0, description="Only for positions without trades."

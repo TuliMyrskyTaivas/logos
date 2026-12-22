@@ -56,7 +56,9 @@ def test_refresh_stores_quotes_and_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asset_factory(name="SBER", ticker="SBER")
-    asset_factory(name="Gold", assetClassId=5, unit="g", metalCode="XAU")
+    asset_factory(
+        name="Gold", assetClassId=5, unit="g", metalCode="XAU", metalForm="BULLION"
+    )
     asset_factory(name="USD account", assetClassId=4, unit="RUB", currency="USD")
     _stub_providers(monkeypatch)
 
@@ -149,3 +151,54 @@ def test_provider_failure_does_not_abort_the_run(
     result = _refresh()
     assert result.stored == 1
     assert result.failed == 1
+
+
+def test_refresh_routes_metal_forms_to_their_price_sources(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    backend_scope: Any,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asset_factory(
+        name="Paper gold",
+        assetClassId=5,
+        unit="g",
+        metalCode="XAU",
+        metalForm="PAPER",
+        ticker="GLDRUB_TOM",
+    )
+    asset_factory(
+        name="Gold coin",
+        assetClassId=5,
+        unit="coin",
+        metalCode="XAU",
+        metalForm="COIN",
+        coinWeight=7.78,
+    )
+
+    def moex_quote(identifier: str, **_: Any) -> PriceQuote | None:
+        if identifier == "GLDRUB_TOM":
+            return PriceQuote(Decimal("7100"), "RUB", "moex")
+        return None
+
+    def unexpected_guldvegt(*_: Any, **__: Any) -> PriceQuote | None:
+        raise AssertionError("coins must not be priced through bullion quotes")
+
+    def rates_stub(**_: Any) -> CbrRates:
+        return CbrRates(date=TRADE_DATE, rates={"RUB": Decimal(1)})
+
+    monkeypatch.setattr("app.jobs.prices.moex.fetch_quote", moex_quote)
+    monkeypatch.setattr("app.jobs.prices.guldvegt.fetch_quote", unexpected_guldvegt)
+    monkeypatch.setattr("app.jobs.prices.cbr.fetch_rates", rates_stub)
+
+    result = _refresh()
+    assert result.instruments == 1
+    assert result.stored == 1
+    assert result.failed == 0
+
+    rows = db_session.execute(select(Price)).scalars().all()
+    assert [(row.instrument, row.instrument_type, row.source) for row in rows] == [
+        ("GLDRUB_TOM", "ticker", "moex")
+    ]

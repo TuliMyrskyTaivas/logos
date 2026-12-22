@@ -37,6 +37,11 @@ export function parseSearch(value: SearchParamValue): string {
   return (firstValue(value) ?? "").trim();
 }
 
+export function parseFlag(value: SearchParamValue): boolean {
+  const raw = firstValue(value);
+  return raw === "1" || raw === "true";
+}
+
 export function parsePositiveInt(value: SearchParamValue): number | undefined {
   const parsed = Number(firstValue(value));
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;

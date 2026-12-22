@@ -25,6 +25,7 @@ export function AssetsView({
   sizeFromUrl,
   search,
   classId,
+  showZero,
   sortBy,
   sortDir,
 }: {
@@ -37,6 +38,7 @@ export function AssetsView({
   sizeFromUrl: boolean;
   search: string;
   classId: string;
+  showZero: boolean;
   sortBy: AssetSortField;
   sortDir: SortDirection;
 }) {
@@ -99,6 +101,7 @@ export function AssetsView({
         sizeFromUrl={sizeFromUrl}
         search={search}
         classId={classId}
+        showZero={showZero}
         sortBy={sortBy}
         sortDir={sortDir}
         onEdit={handleEdit}
@@ -108,7 +111,7 @@ export function AssetsView({
       <Modal
         open={target !== null}
         title={target?.kind === "edit" ? `Edit ${target.asset.name}` : "New position"}
-        description="A position holds the units, its market identifiers and the fallback price."
+        description="A position holds the units, its market identifiers and the fallback price. Metals also record the metal and how it is held: bullion, coin or paper metal. Coins record the weight of one coin in grams."
         onClose={closeForm}
       >
         {target ? (

@@ -72,11 +72,11 @@ POSITIONS_SHEET = "Динамика позиций"
 TRADES_SHEET = "Завершенные сделки"
 CASHFLOW_SHEET = "Движение ДС"
 
-CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None]] = {
-    "акция": ("EQUITY", "share", None),
-    "облигация": ("BOND", "bond", None),
-    "пай": ("REIT", "unit", None),
-    "металл": ("METAL", "g", None),
+CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None, str | None]] = {
+    "акция": ("EQUITY", "share", None, None),
+    "облигация": ("BOND", "bond", None, None),
+    "пай": ("REIT", "unit", None, None),
+    "металл": ("METAL", "g", None, "BULLION"),
 }
 
 FUND_MARKERS = ("зпиф", "бпиф", "паиф", "етф", "etf", "пай", "фонд", "парус")
@@ -186,6 +186,7 @@ class AssetSpec:
     unit: str
     currency: str
     metal_code: str | None
+    metal_form: str | None
     custodian: str
 
 
@@ -1237,7 +1238,9 @@ def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
             raise ValueError(
                 f"instrument name is too long for Eign: {instrument.name!r}"
             )
-        asset_class_code, unit, metal_code = CATEGORY_TO_ASSET[instrument.category]
+        asset_class_code, unit, metal_code, metal_form = CATEGORY_TO_ASSET[
+            instrument.category
+        ]
         if asset_class_code == "METAL":
             metal_code = _metal_code(instrument.name)
         specs.append(
@@ -1249,6 +1252,7 @@ def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
                 unit=unit,
                 currency=next(iter(instrument_currencies)),
                 metal_code=metal_code,
+                metal_form=metal_form,
                 custodian=DEFAULT_CUSTODIAN,
             )
         )
@@ -1311,6 +1315,8 @@ def _asset_payload(spec: AssetSpec, class_id: int) -> dict[str, Any]:
         payload["isin"] = spec.isin
     if spec.metal_code:
         payload["metalCode"] = spec.metal_code
+    if spec.metal_form:
+        payload["metalForm"] = spec.metal_form
     return payload
 
 

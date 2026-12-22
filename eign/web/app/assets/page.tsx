@@ -8,6 +8,7 @@ import {
 } from "@/lib/api";
 import { resolveIdentity } from "@/lib/identity";
 import {
+  parseFlag,
   parsePage,
   parsePageSize,
   parsePositiveInt,
@@ -35,6 +36,7 @@ export default async function AssetsPage({
   const { pageSize, explicit: sizeFromUrl } = parsePageSize(params.size);
   const search = parseSearch(params.search);
   const classId = parsePositiveInt(params.classId);
+  const showZero = parseFlag(params.showZero);
   const sortBy = parseSort(params.sort, SORT_FIELDS, "name");
   const sortDir = parseSortDir(params.dir, "asc");
 
@@ -45,7 +47,7 @@ export default async function AssetsPage({
         offset: (page - 1) * pageSize,
         assetClassId: classId,
         search: search || undefined,
-        excludeZero: true,
+        excludeZero: !showZero,
         sortBy,
         sortDir,
       }),
@@ -65,6 +67,7 @@ export default async function AssetsPage({
         sizeFromUrl={sizeFromUrl}
         search={search}
         classId={classId ? String(classId) : ""}
+        showZero={showZero}
         sortBy={sortBy}
         sortDir={sortDir}
       />

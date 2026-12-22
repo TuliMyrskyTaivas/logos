@@ -126,14 +126,14 @@ FX_HEADERS = {
 CATEGORY_NAMES = {"акция", "облигация", "еврооблигация", "пай", "депозитарная расписка"}
 BOND_CATEGORIES = {"облигация", "еврооблигация"}
 
-# Report balance category -> (Eign asset class code, Eign unit, metal code).
-CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None]] = {
-    "акция": ("EQUITY", "share", None),
-    "депозитарная расписка": ("EQUITY", "share", None),
-    "облигация": ("BOND", "bond", None),
-    "еврооблигация": ("BOND", "bond", None),
-    "пай": ("REIT", "unit", None),
-    "gldrub_tom": ("METAL", "g", "XAU"),
+# Report balance category -> (Eign asset class code, Eign unit, metal code, metal form).
+CATEGORY_TO_ASSET: dict[str, tuple[str, str, str | None, str | None]] = {
+    "акция": ("EQUITY", "share", None, None),
+    "депозитарная расписка": ("EQUITY", "share", None, None),
+    "облигация": ("BOND", "bond", None, None),
+    "еврооблигация": ("BOND", "bond", None, None),
+    "пай": ("REIT", "unit", None, None),
+    "gldrub_tom": ("METAL", "g", "XAU", "PAPER"),
 }
 
 GOLD_INSTRUMENT_KEY = "gldrub_tom"
@@ -287,6 +287,8 @@ class AssetSpec:
     unit: str
     currency: str
     metal_code: str | None
+    metal_form: str | None
+    ticker: str | None
     custodian: str
 
 
@@ -1536,7 +1538,9 @@ def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
                 f"instrument {instrument.full_name!r} has multiple trade currencies: "
                 f"{sorted(instrument_currencies)}"
             )
-        asset_class_code, unit, metal_code = CATEGORY_TO_ASSET[instrument.category]
+        asset_class_code, unit, metal_code, metal_form = CATEGORY_TO_ASSET[
+            instrument.category
+        ]
         specs.append(
             AssetSpec(
                 instrument_key=key,
@@ -1546,6 +1550,8 @@ def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
                 unit=unit,
                 currency=next(iter(instrument_currencies)),
                 metal_code=metal_code,
+                metal_form=metal_form,
+                ticker=instrument.full_name if metal_form == "PAPER" else None,
                 custodian=DEFAULT_CUSTODIAN,
             )
         )
@@ -1603,8 +1609,12 @@ def _asset_payload(spec: AssetSpec, class_id: int) -> dict[str, Any]:
     }
     if spec.isin:
         payload["isin"] = spec.isin
+    if spec.ticker:
+        payload["ticker"] = spec.ticker
     if spec.metal_code:
         payload["metalCode"] = spec.metal_code
+    if spec.metal_form:
+        payload["metalForm"] = spec.metal_form
     return payload
 
 

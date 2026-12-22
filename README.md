@@ -168,14 +168,18 @@ Prices are cached in the `prices` table and refreshed by a background job:
 
 | Source | Used for |
 |---|---|
-| MOEX ISS | shares, bonds (price is converted from percent of face value), funds by ticker or ISIN |
+| MOEX ISS | shares, bonds (price is converted from percent of face value), funds by ticker or ISIN, paper metal by ticker (e.g. `GLDRUB_TOM`) |
 | CBR RF | currency rates (stored as `currency` rows in `prices`) |
-| gûldvegt | precious metals, median price per gram of bullion quotes |
+| gûldvegt | precious metals bullion, median price per gram of bullion quotes |
 | manual | entered via API; takes precedence over a fetched quote of the same day |
 
 A position is valued by the newest quote of its instrument; if none exists the
 manually maintained `currentPrice` is used, otherwise the position is reported
-as unpriced instead of silently valued at zero.
+as unpriced instead of silently valued at zero. Metal positions record the
+metal (`metalCode`) and how it is held (`metalForm`: `BULLION`, `COIN` or
+`PAPER`); coins also record the weight of one coin in grams (`coinWeight`)
+because coin quotes vary by weight. Coins currently use the manual price per
+coin until gûldvegt coin quotes are integrated.
 
 ### Main endpoints
 
@@ -262,8 +266,9 @@ disables it):
 The Next.js (App Router) application in [`eign/web`](eign/web) renders the
 portfolio screens: `/portfolio/summary` (valuation, allocation, performance and
 risk metrics; zero-quantity positions are hidden), `/assets` (positions with
-create/edit/delete; zero-quantity positions are hidden while their history
-stays in the database), `/trades` (trade history, registration and corrections
+create/edit/delete; zero-quantity positions are hidden by default and can be
+shown with the “Show zero-size positions” checkbox while their history stays
+in the database), `/trades` (trade history, registration and corrections
 with position recalculation), `/plan` (monthly financial plan: trade plans and
 income plans with per-unit amount, tax rate and progress from actual income),
 `/income` (income plan/fact per year with execution to date; planned amounts

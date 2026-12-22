@@ -12,6 +12,8 @@ from .models import Price as PriceModel
 
 CASH_CLASS_CODE = "CASH"
 METAL_CLASS_CODE = "METAL"
+METAL_FORM_BULLION = "BULLION"
+METAL_FORM_PAPER = "PAPER"
 
 # When several sources have a quote for the same day, a manual correction wins.
 SOURCE_PRIORITY = {"manual": 0, "moex": 1, "guldvegt": 2, "cbr": 3}
@@ -40,8 +42,16 @@ def instrument_of(asset: AssetModel) -> Instrument | None:
     class_code = asset.asset_class.code
     if class_code == CASH_CLASS_CODE:
         return None
-    if class_code == METAL_CLASS_CODE and asset.metal_code:
-        return Instrument(asset.metal_code.strip().upper(), "metal")
+    if class_code == METAL_CLASS_CODE:
+        metal_form = (asset.metal_form or METAL_FORM_BULLION).strip().upper()
+        if metal_form == METAL_FORM_PAPER:
+            if asset.ticker:
+                return Instrument(asset.ticker.strip().upper(), "ticker")
+            return None
+        if metal_form == METAL_FORM_BULLION and asset.metal_code:
+            return Instrument(asset.metal_code.strip().upper(), "metal")
+        # Coins have no market quote source yet; they use the manual price.
+        return None
     if asset.ticker:
         return Instrument(asset.ticker.strip().upper(), "ticker")
     if asset.isin:
@@ -206,6 +216,13 @@ def _position_group_key(asset: AssetModel) -> tuple[str, ...]:
         return ("instrument", instrument.instrument_type, instrument.identifier, *common)
 
     name = " ".join(asset.name.split()).casefold()
+    if asset.asset_class.code == METAL_CLASS_CODE:
+        metal_code = (asset.metal_code or "").strip().upper()
+        metal_form = (asset.metal_form or METAL_FORM_BULLION).strip().upper()
+        coin_weight = (
+            str(asset.coin_weight.normalize()) if asset.coin_weight is not None else ""
+        )
+        return ("name", name, metal_code, metal_form, coin_weight, *common)
     return ("name", name, *common)
 
 

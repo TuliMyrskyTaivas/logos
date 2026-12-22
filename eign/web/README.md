@@ -5,7 +5,7 @@ Next.js (App Router) frontend of the Eign portfolio service.
 | Route | Purpose |
 | --- | --- |
 | `/portfolio/summary` | valuation, allocation, performance and risk metrics, positions with full and realized returns |
-| `/assets` | positions: table with sorting/search/class filter, create, edit, delete |
+| `/assets` | positions: table with sorting/search/class filter and a “Show zero-size positions” toggle, create, edit, delete |
 | `/trades` | trade history with filters, register, correct and delete trades |
 | `/income` | income plan/fact per year: totals, execution to date, monthly chart, rows CRUD; planned amounts are shown net of income tax |
 | `/plan` | monthly financial plan: trade targets per position or class (money or units) and income plans per position with per-unit amount, tax rate, derived progress and planned/executed/cancelled status |
@@ -122,6 +122,7 @@ lib/
 ├── identity.ts             # nginx headers and the development fallback
 ├── session.ts              # identity + GET /auth/me
 ├── income.ts               # shared INCOME_TYPES and labels
+├── metal.ts                # metal form labels and automatic unit selection
 ├── pagination.ts           # page size options and query-string helpers
 ├── use-table-query.ts      # sync table state with the URL
 ├── format.ts               # Intl money/percent/date formatting

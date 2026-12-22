@@ -611,6 +611,16 @@ export interface components {
              */
             metalCode?: string | null;
             /**
+             * Metalform
+             * @description Form of a METAL position: BULLION, COIN or PAPER.
+             */
+            metalForm?: ("BULLION" | "COIN" | "PAPER") | null;
+            /**
+             * Coinweight
+             * @description Weight of one coin in grams; required for COIN metal positions.
+             */
+            coinWeight?: number | null;
+            /**
              * Currency
              * @description Currency of the position.
              */
@@ -625,7 +635,7 @@ export interface components {
              * @description Unit of the quantity.
              * @enum {string}
              */
-            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz";
+            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin";
             /**
              * Avgpurchaseprice
              * @description Weighted average cost per unit, or null.
@@ -700,7 +710,7 @@ export interface components {
              * @description Unit of the quantity.
              * @enum {string}
              */
-            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz";
+            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin";
             /**
              * Quantity
              * @description Initial quantity.
@@ -722,6 +732,16 @@ export interface components {
              * @description Metal code; required for METAL.
              */
             metalCode?: string | null;
+            /**
+             * Metalform
+             * @description Metal form; required for METAL.
+             */
+            metalForm?: ("BULLION" | "COIN" | "PAPER") | null;
+            /**
+             * Coinweight
+             * @description Weight of one coin in grams; required for COIN metal positions.
+             */
+            coinWeight?: number | null;
             /**
              * Currency
              * @description Currency.
@@ -783,7 +803,7 @@ export interface components {
             /** Name */
             name?: string | null;
             /** Unit */
-            unit?: ("share" | "bond" | "unit" | "RUB" | "g" | "oz") | null;
+            unit?: ("share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin") | null;
             /**
              * Quantity
              * @description Only for positions without trades.
@@ -795,6 +815,13 @@ export interface components {
             isin?: string | null;
             /** Metalcode */
             metalCode?: string | null;
+            /** Metalform */
+            metalForm?: ("BULLION" | "COIN" | "PAPER") | null;
+            /**
+             * Coinweight
+             * @description Weight of one coin in grams; required for COIN metal positions.
+             */
+            coinWeight?: number | null;
             /** Currency */
             currency?: string | null;
             /**

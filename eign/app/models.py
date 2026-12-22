@@ -101,6 +101,18 @@ class Asset(Base):
             postgresql_nulls_not_distinct=True,
         ),
         CheckConstraint("quantity >= 0", name="ck_assets_quantity"),
+        CheckConstraint(
+            "metal_form IS NULL OR metal_form IN ('BULLION', 'COIN', 'PAPER')",
+            name="ck_assets_metal_form",
+        ),
+        CheckConstraint(
+            "metal_form IS NULL OR metal_code IS NOT NULL",
+            name="ck_assets_metal_form_code",
+        ),
+        CheckConstraint(
+            "coin_weight IS NULL OR coin_weight > 0",
+            name="ck_assets_coin_weight",
+        ),
         Index("ix_assets_owner", "owner_id"),
         {"schema": SCHEMA},
     )
@@ -116,6 +128,9 @@ class Asset(Base):
     ticker: Mapped[str | None] = mapped_column(String(32), nullable=True)
     isin: Mapped[str | None] = mapped_column(String(12), nullable=True)
     metal_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    metal_form: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Weight of one coin in grams; required by the API for COIN metal positions.
+    coin_weight: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     currency: Mapped[str] = mapped_column(
         CHAR(3), nullable=False, server_default=text("'RUB'")
     )

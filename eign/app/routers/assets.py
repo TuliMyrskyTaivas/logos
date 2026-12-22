@@ -26,6 +26,15 @@ from ..schemas import (
 router = APIRouter(prefix="/assets", tags=["assets"])
 
 METAL_CLASS_CODE = "METAL"
+METAL_FORM_BULLION = "BULLION"
+METAL_FORM_COIN = "COIN"
+METAL_FORM_PAPER = "PAPER"
+METAL_FORM_UNITS = {
+    METAL_FORM_BULLION: "g",
+    METAL_FORM_COIN: "coin",
+    METAL_FORM_PAPER: "g",
+}
+METAL_CURRENCY = "RUB"
 
 
 def to_api_asset(asset: AssetModel) -> Asset:
@@ -38,6 +47,8 @@ def to_api_asset(asset: AssetModel) -> Asset:
         ticker=asset.ticker,
         isin=asset.isin,
         metalCode=asset.metal_code,
+        metalForm=asset.metal_form,
+        coinWeight=float(asset.coin_weight) if asset.coin_weight is not None else None,
         currency=asset.currency,
         quantity=float(asset.quantity),
         unit=cast(AssetUnit, asset.unit),
@@ -75,17 +86,95 @@ def _get_asset_class(session: Session, asset_class_id: int) -> AssetClassModel:
     return asset_class
 
 
-def _validate_metal_code(asset_class: AssetClassModel, metal_code: str | None) -> None:
-    """Metals must carry a metal code, all other classes must not."""
-    if asset_class.code == METAL_CLASS_CODE and not metal_code:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="metal_code is required for the METAL asset class",
-        )
-    if asset_class.code != METAL_CLASS_CODE and metal_code:
+def _clean_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _validate_asset_attributes(
+    asset_class: AssetClassModel,
+    *,
+    metal_code: str | None,
+    metal_form: str | None,
+    coin_weight: Decimal | None,
+    ticker: str | None,
+    isin: str | None,
+    unit: str,
+    currency: str,
+) -> None:
+    """Validate fields that depend on the asset class."""
+    if asset_class.code == METAL_CLASS_CODE:
+        if not metal_code:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="metal_code is required for the METAL asset class",
+            )
+        if not metal_form:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="metalForm is required for the METAL asset class",
+            )
+        if isin:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="isin is not allowed for the METAL asset class",
+            )
+        if metal_form == METAL_FORM_PAPER:
+            if not ticker:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="ticker is required for PAPER metal positions",
+                )
+        elif ticker:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="ticker is only allowed for PAPER metal positions",
+            )
+        if metal_form == METAL_FORM_COIN:
+            if coin_weight is None or coin_weight <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="coinWeight > 0 is required for COIN metal positions",
+                )
+        elif coin_weight is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="coinWeight is only allowed for COIN metal positions",
+            )
+        expected_unit = METAL_FORM_UNITS[metal_form]
+        if unit != expected_unit:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"unit must be '{expected_unit}' for {metal_form} metal positions",
+            )
+        if currency != METAL_CURRENCY:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="currency must be RUB for METAL positions",
+            )
+        return
+
+    if metal_code:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="metal_code is only allowed for the METAL asset class",
+        )
+    if metal_form:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="metalForm is only allowed for the METAL asset class",
+        )
+    if coin_weight is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="coinWeight is only allowed for COIN metal positions",
+        )
+    if unit == "coin":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="unit 'coin' is only allowed for COIN metal positions",
         )
 
 
@@ -208,16 +297,35 @@ def create_asset(
 ) -> Asset:
     """Create a position. Its quantity may be set manually while it has no trades."""
     asset_class = _get_asset_class(session, payload.assetClassId)
-    _validate_metal_code(asset_class, payload.metalCode)
+    metal_code = _clean_text(payload.metalCode)
+    if metal_code:
+        metal_code = metal_code.upper()
+    ticker = _clean_text(payload.ticker)
+    isin = _clean_text(payload.isin)
+    coin_weight = (
+        Decimal(str(payload.coinWeight)) if payload.coinWeight is not None else None
+    )
+    _validate_asset_attributes(
+        asset_class,
+        metal_code=metal_code,
+        metal_form=payload.metalForm,
+        coin_weight=coin_weight,
+        ticker=ticker,
+        isin=isin,
+        unit=payload.unit,
+        currency=payload.currency,
+    )
     _ensure_unique_asset(session, user.id, payload.name, payload.custodian)
 
     asset = AssetModel(
         owner_id=user.id,
         asset_class=asset_class,
         name=payload.name,
-        ticker=payload.ticker,
-        isin=payload.isin,
-        metal_code=payload.metalCode,
+        ticker=ticker,
+        isin=isin,
+        metal_code=metal_code,
+        metal_form=payload.metalForm,
+        coin_weight=coin_weight,
         currency=payload.currency,
         quantity=Decimal(str(payload.quantity)),
         unit=payload.unit,
@@ -271,15 +379,82 @@ def update_asset(
         asset.name = data["name"]
 
     asset_class = asset.asset_class
-    if data.get("assetClassId") is not None:
+    class_changed = data.get("assetClassId") is not None
+    if class_changed:
         asset_class = _get_asset_class(session, data["assetClassId"])
-        asset.asset_class = asset_class
 
-    if "metalCode" in data or data.get("assetClassId") is not None:
-        metal_code = data.get("metalCode", asset.metal_code)
-        _validate_metal_code(asset_class, metal_code)
+    ticker = data["ticker"] if "ticker" in data else asset.ticker
+    if ticker is not None:
+        ticker = _clean_text(ticker)
+    isin = data["isin"] if "isin" in data else asset.isin
+    if isin is not None:
+        isin = _clean_text(isin)
+    unit = data["unit"] if data.get("unit") is not None else asset.unit
+    currency = data["currency"] if data.get("currency") is not None else asset.currency
+
+    if asset_class.code == METAL_CLASS_CODE:
+        metal_code = asset.metal_code
+        if data.get("metalCode") is not None:
+            metal_code = _clean_text(data["metalCode"])
+            if metal_code:
+                metal_code = metal_code.upper()
+        metal_form = (
+            data["metalForm"]
+            if data.get("metalForm") is not None
+            else asset.metal_form
+        )
+        if metal_form == METAL_FORM_COIN:
+            if "coinWeight" in data:
+                raw_weight = data["coinWeight"]
+                coin_weight = (
+                    Decimal(str(raw_weight)) if raw_weight is not None else None
+                )
+            else:
+                coin_weight = asset.coin_weight
+        else:
+            raw_weight = data.get("coinWeight")
+            coin_weight = (
+                Decimal(str(raw_weight)) if raw_weight is not None else None
+            )
+        _validate_asset_attributes(
+            asset_class,
+            metal_code=metal_code,
+            metal_form=metal_form,
+            coin_weight=coin_weight,
+            ticker=ticker,
+            isin=isin,
+            unit=unit,
+            currency=currency,
+        )
         asset.metal_code = metal_code
+        asset.metal_form = metal_form
+        asset.coin_weight = coin_weight
+    else:
+        if (
+            data.get("metalCode") is not None
+            or data.get("metalForm") is not None
+            or data.get("coinWeight") is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="metal fields are only allowed for the METAL asset class",
+            )
+        _validate_asset_attributes(
+            asset_class,
+            metal_code=None,
+            metal_form=None,
+            coin_weight=None,
+            ticker=ticker,
+            isin=isin,
+            unit=unit,
+            currency=currency,
+        )
+        asset.metal_code = None
+        asset.metal_form = None
+        asset.coin_weight = None
 
+    if class_changed:
+        asset.asset_class = asset_class
     if data.get("unit") is not None:
         asset.unit = data["unit"]
     if data.get("currency") is not None:
@@ -289,9 +464,9 @@ def update_asset(
 
     # Nullable fields: an explicit null clears the value.
     if "ticker" in data:
-        asset.ticker = data["ticker"]
+        asset.ticker = _clean_text(data["ticker"])
     if "isin" in data:
-        asset.isin = data["isin"]
+        asset.isin = _clean_text(data["isin"])
     if "custodian" in data:
         asset.custodian = data["custodian"]
     if "avgPurchasePrice" in data:

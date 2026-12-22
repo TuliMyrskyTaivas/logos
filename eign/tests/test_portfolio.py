@@ -361,6 +361,37 @@ def test_identical_positions_at_different_custodians_merge_in_summary(
     assert sorted(position["assetIds"]) == sorted([first["id"], second["id"]])
 
 
+def test_coins_of_different_weights_stay_separate_in_summary(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset_factory(
+        name="Георгий Победоносец",
+        assetClassId=5,
+        unit="coin",
+        metalCode="XAU",
+        metalForm="COIN",
+        coinWeight=7.78,
+        custodian="Broker A",
+        quantity=1,
+        currentPrice=50000,
+    )
+    asset_factory(
+        name="Георгий Победоносец",
+        assetClassId=5,
+        unit="coin",
+        metalCode="XAU",
+        metalForm="COIN",
+        coinWeight=15.55,
+        custodian="Broker B",
+        quantity=1,
+        currentPrice=100000,
+    )
+
+    summary = _summary(client, admin)
+    assert summary["totalValue"] == 150000.0
+    assert len(summary["positions"]) == 2
+
+
 def test_positions_page_keeps_different_custodians_separate(
     client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
 ) -> None:

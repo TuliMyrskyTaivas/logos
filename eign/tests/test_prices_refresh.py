@@ -32,7 +32,23 @@ def test_refresh_updates_only_open_assets_with_ticker_or_isin(
     asset_factory(name="SBER", ticker="SBER", quantity=10)
     asset_factory(name="ROSN", isin="RU000A0J2Q06", quantity=5)
     asset_factory(name="No identifier", quantity=10)
-    asset_factory(name="Gold", assetClassId=5, unit="g", metalCode="XAU", quantity=1)
+    asset_factory(
+        name="Gold",
+        assetClassId=5,
+        unit="g",
+        metalCode="XAU",
+        metalForm="BULLION",
+        quantity=1,
+    )
+    asset_factory(
+        name="Paper gold",
+        assetClassId=5,
+        unit="g",
+        metalCode="XAU",
+        metalForm="PAPER",
+        ticker="GLDRUB_TOM",
+        quantity=1,
+    )
     asset_factory(name="Closed", isin="RU0009029540", quantity=0)
 
     calls: list[str] = []
@@ -46,14 +62,15 @@ def test_refresh_updates_only_open_assets_with_ticker_or_isin(
     result = _refresh(client, admin)
 
     assert result["asOf"] == date.today().isoformat()
-    assert result["instruments"] == 2
-    assert result["stored"] == 2
+    assert result["instruments"] == 3
+    assert result["stored"] == 3
     assert result["skippedManual"] == 0
     assert result["failed"] == 0
-    assert sorted(calls) == ["RU000A0J2Q06", "SBER"]
+    assert sorted(calls) == ["GLDRUB_TOM", "RU000A0J2Q06", "SBER"]
 
     prices = db_session.execute(select(Price).order_by(Price.instrument)).scalars().all()
     assert [(row.instrument, row.instrument_type, row.source) for row in prices] == [
+        ("GLDRUB_TOM", "ticker", "moex"),
         ("RU000A0J2Q06", "isin", "moex"),
         ("SBER", "ticker", "moex"),
     ]

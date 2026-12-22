@@ -11,6 +11,7 @@ export type Asset = components["schemas"]["Asset"];
 export type AssetPage = components["schemas"]["AssetPage"];
 export type AssetClassInfo = components["schemas"]["AssetClassInfo"];
 export type AssetUnit = NonNullable<Asset["unit"]>;
+export type MetalForm = NonNullable<Asset["metalForm"]>;
 export type AssetSortField = "name" | "assetClassCode" | "quantity";
 export type Trade = components["schemas"]["Trade"];
 export type TradePage = components["schemas"]["TradePage"];
