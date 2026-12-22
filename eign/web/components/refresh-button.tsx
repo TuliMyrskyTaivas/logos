@@ -24,7 +24,7 @@ export function RefreshButton() {
       if (result.stored > 0) parts.push(`updated ${result.stored}`);
       if (result.skippedManual > 0) parts.push(`manual kept ${result.skippedManual}`);
       if (result.failed > 0) parts.push(`failed ${result.failed}`);
-      setMessage(parts.length > 0 ? `Prices: ${parts.join(", ")}` : "No MOEX prices updated");
+      setMessage(parts.length > 0 ? `Prices: ${parts.join(", ")}` : "No prices updated");
       router.refresh();
     } catch (err) {
       setError(describeError(err));

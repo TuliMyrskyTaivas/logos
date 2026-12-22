@@ -65,7 +65,8 @@ extra step; regenerate it whenever the backend schemas change.
   `EIGN_API_URL` only.
 - After a mutation the views call `router.refresh()`; responses are never cached.
 - The Summary page **Refresh** button calls `POST /prices/refresh` to fetch
-  MOEX quotes for open positions with a ticker/ISIN, then rerenders the page.
+  MOEX quotes for open positions with a ticker/ISIN and gûldvegt quotes for
+  bullion and coin positions, then rerenders the page.
 - `lib/types.ts` holds the generated schema types and `ApiError` without server
   imports, so client components never pull `next/headers` into the browser
   bundle.

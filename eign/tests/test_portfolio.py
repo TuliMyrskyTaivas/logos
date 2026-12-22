@@ -392,6 +392,73 @@ def test_coins_of_different_weights_stay_separate_in_summary(
     assert len(summary["positions"]) == 2
 
 
+def test_coin_is_valued_by_its_weight_quote(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset_factory(
+        name="Золотые монеты 1/2 oz",
+        assetClassId=5,
+        unit="coin",
+        metalCode="XAU",
+        metalForm="COIN",
+        coinWeight=15.55,
+        quantity=2,
+    )
+    quote = client.post(
+        "/prices",
+        headers=admin,
+        json={
+            "instrument": "XAU:COIN:15.55",
+            "instrumentType": "metal",
+            "price": 195000,
+        },
+    )
+    assert quote.status_code == 201, quote.text
+
+    summary = _summary(client, admin)
+    assert summary["totalValue"] == 390000.0
+    assert summary["positions"][0]["valueBase"] == 390000.0
+
+
+def test_bullion_is_valued_by_open_bar_weights(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(
+        name="Золотые слитки",
+        assetClassId=5,
+        unit="g",
+        metalCode="XAU",
+        metalForm="BULLION",
+    )
+    _trade(client, admin, asset["id"], quantity=10, price=6500)
+    _trade(client, admin, asset["id"], quantity=20, price=6500)
+    for instrument, price in (
+        ("XAU:BULLION:10", 7000),
+        ("XAU:BULLION:20", 7500),
+    ):
+        quote = client.post(
+            "/prices",
+            headers=admin,
+            json={
+                "instrument": instrument,
+                "instrumentType": "metal",
+                "price": price,
+            },
+        )
+        assert quote.status_code == 201, quote.text
+
+    summary = _summary(client, admin)
+    assert summary["totalValue"] == 10 * 7000 + 20 * 7500
+    position = summary["positions"][0]
+    assert position["quantity"] == 30
+    assert position["valueBase"] == 220000.0
+
+    _trade(client, admin, asset["id"], quantity=10, price=8000, trade_type="SELL")
+    after_sale = _summary(client, admin)
+    assert after_sale["totalValue"] == 20 * 7500
+    assert after_sale["positions"][0]["quantity"] == 20
+
+
 def test_positions_page_keeps_different_custodians_separate(
     client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
 ) -> None:

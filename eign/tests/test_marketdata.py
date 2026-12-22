@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 from datetime import date
 from decimal import Decimal
@@ -169,24 +172,66 @@ def test_cbr_rates_are_normalised_per_unit() -> None:
     assert rates.rates["KZT"] == Decimal("0.16")
 
 
-def test_guldvegt_uses_the_median_price_per_gram() -> None:
+def _b64url_decode(segment: str) -> bytes:
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def test_guldvegt_bearer_token_is_hs256_reader_jwt() -> None:
+    token = guldvegt.make_bearer_token("secret", now=1000, ttl_seconds=60)
+    header_segment, payload_segment, signature_segment = token.split(".")
+
+    header = json.loads(_b64url_decode(header_segment))
+    payload = json.loads(_b64url_decode(payload_segment))
+    assert header == {"alg": "HS256", "typ": "JWT"}
+    assert payload == {"exp": 1060, "name": "eign", "role": "reader"}
+
+    signing_input = f"{header_segment}.{payload_segment}".encode("ascii")
+    expected = hmac.new(b"secret", signing_input, hashlib.sha256).digest()
+    assert signature_segment == base64.urlsafe_b64encode(expected).rstrip(b"=").decode("ascii")
+
+
+def test_guldvegt_bullion_quotes_use_the_maximum_buy_price_for_weight() -> None:
     payload: list[dict[str, Any]] = [
         {"metal": "gold", "weight": 100, "buyPrice": 650000, "currency": "RUB"},
+        {"metal": "gold", "weight": 100, "buyPrice": 660000, "currency": "RUB"},
         {"metal": "gold", "weight": 1, "buyPrice": 7000, "currency": "RUB"},
         {"metal": "silver", "weight": 100, "buyPrice": 9000, "currency": "RUB"},
+        {"metal": "gold", "weight": 100, "buyPrice": 999999, "currency": "USD"},
     ]
     fetcher = FakeFetcher({"quotes/bullions": payload})
+    quotes = guldvegt.fetch_bullion_quotes(
+        base_url="http://guldvegt:9080", fetcher=fetcher
+    )
 
-    quote = guldvegt.fetch_quote("XAU", base_url="http://guldvegt:9080", fetcher=fetcher)
+    quote = guldvegt.max_bullion_quote(quotes, "XAU", Decimal("100"))
     assert quote is not None
-    assert quote.price == Decimal("6750")
+    assert quote.price == Decimal("6600")
     assert quote.currency == "RUB"
     assert quote.source == "guldvegt"
+    assert guldvegt.max_bullion_quote(quotes, "XAU", Decimal("1")).price == Decimal("7000")
+    assert guldvegt.max_bullion_quote(quotes, "XAU", Decimal("10")) is None
+    assert guldvegt.max_bullion_quote(quotes, "XPT", Decimal("100")) is None
+    assert guldvegt.max_bullion_price_per_gram(quotes, "XAU").price == Decimal("7000")
+    assert guldvegt.max_bullion_price_per_gram(quotes, "XPT") is None
 
 
-def test_guldvegt_ignores_unsupported_metals() -> None:
-    fetcher = FakeFetcher({"quotes/bullions": []})
-    assert (
-        guldvegt.fetch_quote("XPT", base_url="http://guldvegt:9080", fetcher=fetcher)
-        is None
+def test_guldvegt_coin_quotes_use_the_maximum_buy_price_for_weight() -> None:
+    payload: list[dict[str, Any]] = [
+        {"name": "Георгий", "dealer": "Sberbank", "weight": 15.55, "buyPrice": 50000, "currency": "RUB"},
+        {"name": "Георгий", "dealer": "ВТБ", "weight": 15.55, "buyPrice": 52000, "currency": "RUB"},
+        {"name": "Другой", "dealer": "Дилер", "weight": 7.78, "buyPrice": 30000, "currency": "RUB"},
+        {"name": "USD", "dealer": "Дилер", "weight": 15.55, "buyPrice": 999999, "currency": "USD"},
+    ]
+    fetcher = FakeFetcher({"quotes/coins": payload})
+    quotes = guldvegt.fetch_coin_quotes(
+        base_url="http://guldvegt:9080", fetcher=fetcher
     )
+
+    quote = guldvegt.max_coin_quote(quotes, Decimal("15.55"))
+    assert quote is not None
+    assert quote.price == Decimal("52000")
+    assert quote.currency == "RUB"
+    assert quote.source == "guldvegt"
+    assert guldvegt.max_coin_quote(quotes, Decimal("7.78")).price == Decimal("30000")
+    assert guldvegt.max_coin_quote(quotes, Decimal("1")) is None
+    assert guldvegt.max_coin_quote(quotes, Decimal("15.55"), metal_code="XAG") is None

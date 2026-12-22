@@ -170,7 +170,7 @@ Prices are cached in the `prices` table and refreshed by a background job:
 |---|---|
 | MOEX ISS | shares, bonds (price is converted from percent of face value), funds by ticker or ISIN, paper metal by ticker (e.g. `GLDRUB_TOM`) |
 | CBR RF | currency rates (stored as `currency` rows in `prices`) |
-| gûldvegt | precious metals bullion, median price per gram of bullion quotes |
+| gûldvegt | precious metals bullion and gold coins: maximum `buyPrice` for the bullion/coin weight (bullion is stored per gram, coins per coin) |
 | manual | entered via API; takes precedence over a fetched quote of the same day |
 
 A position is valued by the newest quote of its instrument; if none exists the
@@ -178,8 +178,14 @@ manually maintained `currentPrice` is used, otherwise the position is reported
 as unpriced instead of silently valued at zero. Metal positions record the
 metal (`metalCode`) and how it is held (`metalForm`: `BULLION`, `COIN` or
 `PAPER`); coins also record the weight of one coin in grams (`coinWeight`)
-because coin quotes vary by weight. Coins currently use the manual price per
-coin until gûldvegt coin quotes are integrated.
+because coin quotes vary by weight. Bullion positions are valued by the open
+bar weights from trades: each trade `quantity` is the weight of a concrete bar,
+and the cached quote is `maximum buyPrice / weight` for that bar weight. Coin
+positions use the maximum `buyPrice` among quotes of the coin weight.
+
+Gûldvegt requires a Bearer JWT (`Authorization: Bearer <token>`); Eign signs a
+short-lived reader token with the shared secret `EIGN_GULDVEGT_SECRET` (same
+value as gûldvegt's `GULDVEGT_BEARER_KEY`).
 
 ### Main endpoints
 
@@ -370,7 +376,7 @@ Invoke-RestMethod http://localhost:8080/portfolio/summary -Headers $h
 login was never created) or the user is deactivated.
 
 Other settings: `EIGN_DB_HOST`/`EIGN_DB_PORT`/`EIGN_DB_NAME`, `EIGN_TZ`,
-`EIGN_GULDVEGT_URL`, `EIGN_MOEX_URL`, `EIGN_CBR_URL`,
+`EIGN_GULDVEGT_URL`, `EIGN_GULDVEGT_SECRET`, `EIGN_MOEX_URL`, `EIGN_CBR_URL`,
 `EIGN_MARKETDATA_TIMEOUT`, `EIGN_RISK_FREE_RATE` (the default Sharpe/Sortino
 rate; each user can override it on the Settings page).
 

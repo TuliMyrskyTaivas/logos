@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -9,10 +10,12 @@ from sqlalchemy.orm import Session, joinedload
 
 from .models import Asset as AssetModel
 from .models import Price as PriceModel
+from .models import Trade as TradeModel
 
 CASH_CLASS_CODE = "CASH"
 METAL_CLASS_CODE = "METAL"
 METAL_FORM_BULLION = "BULLION"
+METAL_FORM_COIN = "COIN"
 METAL_FORM_PAPER = "PAPER"
 
 # When several sources have a quote for the same day, a manual correction wins.
@@ -37,26 +40,138 @@ class ResolvedPrice:
     price_date: date | None
 
 
+def _weight_key(weight: Decimal) -> str:
+    return format(weight.normalize(), "f")
+
+
+def bullion_instrument(metal_code: str, weight: Decimal) -> Instrument:
+    """Price-cache key of one bullion weight, stored as a price per gram."""
+    return Instrument(
+        f"{metal_code.strip().upper()}:BULLION:{_weight_key(weight)}", "metal"
+    )
+
+
+def coin_instrument(metal_code: str, weight: Decimal) -> Instrument:
+    """Price-cache key of one coin weight, stored as a price per coin."""
+    return Instrument(
+        f"{metal_code.strip().upper()}:COIN:{_weight_key(weight)}", "metal"
+    )
+
+
+def _is_bullion(asset: AssetModel) -> bool:
+    return (
+        asset.asset_class.code == METAL_CLASS_CODE
+        and (asset.metal_form or METAL_FORM_BULLION).strip().upper()
+        == METAL_FORM_BULLION
+        and bool((asset.metal_code or "").strip())
+    )
+
+
 def instrument_of(asset: AssetModel) -> Instrument | None:
-    """Return the price-cache key of a position; cash has no instrument."""
+    """Return the single price-cache key of a position, if it has one.
+
+    Bullion is priced by bar weight and therefore has several cache keys per
+    position; its quotes are resolved from the trade history separately.
+    """
     class_code = asset.asset_class.code
     if class_code == CASH_CLASS_CODE:
         return None
     if class_code == METAL_CLASS_CODE:
         metal_form = (asset.metal_form or METAL_FORM_BULLION).strip().upper()
+        metal_code = (asset.metal_code or "").strip().upper()
         if metal_form == METAL_FORM_PAPER:
             if asset.ticker:
                 return Instrument(asset.ticker.strip().upper(), "ticker")
             return None
-        if metal_form == METAL_FORM_BULLION and asset.metal_code:
-            return Instrument(asset.metal_code.strip().upper(), "metal")
-        # Coins have no market quote source yet; they use the manual price.
+        if (
+            metal_form == METAL_FORM_COIN
+            and metal_code
+            and asset.coin_weight is not None
+        ):
+            return coin_instrument(metal_code, asset.coin_weight)
         return None
     if asset.ticker:
         return Instrument(asset.ticker.strip().upper(), "ticker")
     if asset.isin:
         return Instrument(asset.isin.strip().upper(), "isin")
     return None
+
+
+def load_bullion_holdings(
+    session: Session, assets: Sequence[AssetModel]
+) -> dict[int, dict[Decimal, Decimal]]:
+    """Return grams held per bar weight for bullion positions.
+
+    For a bullion trade the quantity is the weight of one concrete bar in
+    grams, so trades with the same quantity form a weight bucket. Buys add the
+    bar weight to the bucket, sells subtract it.
+    """
+    bullion_ids = {asset.id for asset in assets if _is_bullion(asset)}
+    if not bullion_ids:
+        return {}
+
+    trades = session.execute(
+        select(TradeModel)
+        .where(TradeModel.asset_id.in_(bullion_ids))
+        .order_by(TradeModel.asset_id, TradeModel.trade_date, TradeModel.id)
+    ).scalars().all()
+
+    holdings: dict[int, dict[Decimal, Decimal]] = {}
+    for trade in trades:
+        weight = trade.quantity
+        if weight <= 0:
+            continue
+        buckets = holdings.setdefault(trade.asset_id, {})
+        delta = weight if trade.trade_type == "BUY" else -weight
+        remaining = buckets.get(weight, Decimal(0)) + delta
+        if remaining > 0:
+            buckets[weight] = remaining
+        else:
+            buckets.pop(weight, None)
+    return {asset_id: buckets for asset_id, buckets in holdings.items() if buckets}
+
+
+def resolve_bullion_price(
+    asset: AssetModel,
+    prices: dict[str, PriceModel],
+    holdings: dict[Decimal, Decimal],
+) -> tuple[ResolvedPrice, Decimal] | None:
+    """Value the open bullion bars of a position by their bar weights.
+
+    Each weight bucket contributes `grams * max buy price per gram`; the
+    returned ResolvedPrice carries the weighted average price per gram so the
+    position can be shown and converted like any other priced position.
+    """
+    metal_code = (asset.metal_code or "").strip().upper()
+    if not metal_code or not holdings:
+        return None
+
+    total_value = Decimal(0)
+    total_grams = Decimal(0)
+    currencies: set[str] = set()
+    sources: set[str] = set()
+    dates: set[date] = set()
+    for weight, grams in holdings.items():
+        if grams <= 0:
+            continue
+        instrument = bullion_instrument(metal_code, weight)
+        row = prices.get(instrument.identifier)
+        if row is None:
+            return None
+        total_grams += grams
+        total_value += grams * row.price
+        currencies.add(row.currency.strip().upper())
+        sources.add(row.source)
+        dates.add(row.price_date)
+    if total_grams <= 0 or len(currencies) != 1:
+        return None
+    resolved = ResolvedPrice(
+        price=total_value / total_grams,
+        currency=next(iter(currencies)),
+        source=next(iter(sources)) if len(sources) == 1 else "mixed",
+        price_date=max(dates) if dates else None,
+    )
+    return resolved, total_value
 
 
 def _is_better(candidate: PriceModel, current: PriceModel | None) -> bool:
@@ -211,10 +326,6 @@ def _position_group_key(asset: AssetModel) -> tuple[str, ...]:
     if asset.asset_class.code == CASH_CLASS_CODE:
         return ("cash", *common)
 
-    instrument = instrument_of(asset)
-    if instrument is not None:
-        return ("instrument", instrument.instrument_type, instrument.identifier, *common)
-
     name = " ".join(asset.name.split()).casefold()
     if asset.asset_class.code == METAL_CLASS_CODE:
         metal_code = (asset.metal_code or "").strip().upper()
@@ -222,7 +333,20 @@ def _position_group_key(asset: AssetModel) -> tuple[str, ...]:
         coin_weight = (
             str(asset.coin_weight.normalize()) if asset.coin_weight is not None else ""
         )
-        return ("name", name, metal_code, metal_form, coin_weight, *common)
+        if metal_form == METAL_FORM_COIN:
+            return ("coin", name, metal_code, coin_weight, *common)
+
+    instrument = instrument_of(asset)
+    if instrument is not None:
+        return ("instrument", instrument.instrument_type, instrument.identifier, *common)
+
+    if asset.asset_class.code == METAL_CLASS_CODE:
+        metal_code = (asset.metal_code or "").strip().upper()
+        metal_form = (asset.metal_form or METAL_FORM_BULLION).strip().upper()
+        coin_weight = (
+            str(asset.coin_weight.normalize()) if asset.coin_weight is not None else ""
+        )
+        return ("metal", name, metal_code, metal_form, coin_weight, *common)
     return ("name", name, *common)
 
 
@@ -339,11 +463,17 @@ def value_portfolio(
         .order_by(AssetModel.id)
     ).scalars().all()
 
-    identifiers = {
-        instrument.identifier
-        for asset in assets
-        if (instrument := instrument_of(asset)) is not None
-    }
+    bullion_holdings = load_bullion_holdings(session, assets)
+    identifiers: set[str] = set()
+    for asset in assets:
+        instrument = instrument_of(asset)
+        if instrument is not None:
+            identifiers.add(instrument.identifier)
+        holdings = bullion_holdings.get(asset.id)
+        if holdings and _is_bullion(asset):
+            metal_code = (asset.metal_code or "").strip().upper()
+            for weight in holdings:
+                identifiers.add(bullion_instrument(metal_code, weight).identifier)
     prices = latest_market_prices(session, identifiers, as_of=as_of)
 
     currencies = {asset.currency.strip().upper() for asset in assets}
@@ -358,15 +488,30 @@ def value_portfolio(
     unpriced_count = 0
 
     for asset in assets:
-        resolved = resolve_price(asset, prices)
+        holdings = bullion_holdings.get(asset.id)
+        resolved: ResolvedPrice | None = None
+        value_override: Decimal | None = None
+        if holdings and _is_bullion(asset):
+            priced_bullion = resolve_bullion_price(asset, prices, holdings)
+            if priced_bullion is not None:
+                resolved, value_override = priced_bullion
+        if resolved is None:
+            resolved = resolve_price(asset, prices)
         value: Decimal | None = None
         value_base: Decimal | None = None
         reason: str | None = None
 
         if resolved is None:
-            reason = "no_instrument" if instrument_of(asset) is None else "no_price"
+            if holdings and _is_bullion(asset):
+                reason = "no_price"
+            else:
+                reason = "no_instrument" if instrument_of(asset) is None else "no_price"
         else:
-            value = asset.quantity * resolved.price
+            value = (
+                value_override
+                if value_override is not None
+                else asset.quantity * resolved.price
+            )
             value_base = convert_to_base(
                 value, resolved.currency.strip().upper(), base, rates
             )

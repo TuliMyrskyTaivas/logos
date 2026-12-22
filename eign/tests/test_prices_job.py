@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.jobs.prices import RefreshResult, refresh_prices
 from app.marketdata.base import PriceQuote
 from app.marketdata.cbr import CbrRates
+from app.marketdata.guldvegt import BullionQuote, CoinQuote
 from app.models import Price
 
 TRADE_DATE = date(2026, 11, 21)
@@ -28,10 +29,23 @@ def _stub_providers(
             return PriceQuote(Decimal("286.24"), "RUB", "moex")
         return None
 
-    def guldvegt_quote(metal_code: str, **_: Any) -> PriceQuote | None:
-        if metal_code == "XAU":
-            return PriceQuote(Decimal("6750"), "RUB", "guldvegt")
-        return None
+    def bullion_quotes(*, base_url: str, fetcher: Any) -> list[BullionQuote]:
+        return [
+            BullionQuote("gold", Decimal("10"), Decimal("70000"), "RUB"),
+            BullionQuote("gold", Decimal("10"), Decimal("71000"), "RUB"),
+            BullionQuote("gold", Decimal("20"), Decimal("150000"), "RUB"),
+            BullionQuote("silver", Decimal("10"), Decimal("9000"), "RUB"),
+        ]
+
+    def coin_quotes(*, base_url: str, fetcher: Any) -> list[CoinQuote]:
+        return [
+            CoinQuote(
+                "Георгий Победоносец", "Sberbank", Decimal("15.55"), Decimal("190000"), "RUB"
+            ),
+            CoinQuote(
+                "Георгий Победоносец", "ВТБ", Decimal("15.55"), Decimal("195000"), "RUB"
+            ),
+        ]
 
     def cbr_rates(**_: Any) -> CbrRates:
         return CbrRates(
@@ -39,12 +53,38 @@ def _stub_providers(
         )
 
     monkeypatch.setattr("app.jobs.prices.moex.fetch_quote", moex_quote)
-    monkeypatch.setattr("app.jobs.prices.guldvegt.fetch_quote", guldvegt_quote)
+    monkeypatch.setattr(
+        "app.jobs.prices.guldvegt.fetch_bullion_quotes", bullion_quotes
+    )
+    monkeypatch.setattr("app.jobs.prices.guldvegt.fetch_coin_quotes", coin_quotes)
     monkeypatch.setattr("app.jobs.prices.cbr.fetch_rates", cbr_rates)
 
 
 def _refresh(**_: Any) -> RefreshResult:
     return refresh_prices(today=TRADE_DATE, fetcher=lambda _url: "")
+
+
+def _trade(
+    client: TestClient,
+    headers: dict[str, str],
+    asset_id: int,
+    quantity: float,
+    *,
+    trade_type: str = "BUY",
+    price: float = 6500,
+) -> None:
+    response = client.post(
+        "/trades",
+        headers=headers,
+        json={
+            "assetId": asset_id,
+            "tradeType": trade_type,
+            "tradeDate": "2026-01-15",
+            "quantity": quantity,
+            "price": price,
+        },
+    )
+    assert response.status_code == 201, response.text
 
 
 def test_refresh_stores_quotes_and_rates(
@@ -56,14 +96,26 @@ def test_refresh_stores_quotes_and_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asset_factory(name="SBER", ticker="SBER")
-    asset_factory(
+    bullion = asset_factory(
         name="Gold", assetClassId=5, unit="g", metalCode="XAU", metalForm="BULLION"
+    )
+    _trade(client, admin, bullion["id"], 10)
+    _trade(client, admin, bullion["id"], 20)
+    asset_factory(
+        name="Gold coin",
+        assetClassId=5,
+        unit="coin",
+        metalCode="XAU",
+        metalForm="COIN",
+        coinWeight=15.55,
+        quantity=1,
     )
     asset_factory(name="USD account", assetClassId=4, unit="RUB", currency="USD")
     _stub_providers(monkeypatch)
 
     result = _refresh()
-    assert result.stored == 2
+    assert result.instruments == 5
+    assert result.stored == 5
     assert result.rates == 1
     assert result.failed == 0
 
@@ -72,7 +124,11 @@ def test_refresh_stores_quotes_and_rates(
         for row in db_session.execute(select(Price)).scalars().all()
     }
     assert rows[("SBER", "moex")].price == Decimal("286.24000000")
-    assert rows[("XAU", "guldvegt")].price == Decimal("6750.00000000")
+    assert rows[("XAU", "guldvegt")].price == Decimal("7500.00000000")
+    assert rows[("XAU:BULLION:10", "guldvegt")].price == Decimal("7100.00000000")
+    assert rows[("XAU:BULLION:20", "guldvegt")].price == Decimal("7500.00000000")
+    assert rows[("XAU:COIN:15.55", "guldvegt")].price == Decimal("195000.00000000")
+    assert rows[("XAU:BULLION:10", "guldvegt")].instrument_type == "metal"
     assert rows[("USD", "cbr")].instrument_type == "currency"
     assert rows[("USD", "cbr")].currency == "RUB"
     assert rows[("USD", "cbr")].price == Decimal("80.00000000")
@@ -175,7 +231,7 @@ def test_refresh_routes_metal_forms_to_their_price_sources(
         unit="coin",
         metalCode="XAU",
         metalForm="COIN",
-        coinWeight=7.78,
+        coinWeight=15.55,
     )
 
     def moex_quote(identifier: str, **_: Any) -> PriceQuote | None:
@@ -183,22 +239,33 @@ def test_refresh_routes_metal_forms_to_their_price_sources(
             return PriceQuote(Decimal("7100"), "RUB", "moex")
         return None
 
-    def unexpected_guldvegt(*_: Any, **__: Any) -> PriceQuote | None:
+    def unexpected_bullion(*_: Any, **__: Any) -> list[BullionQuote]:
         raise AssertionError("coins must not be priced through bullion quotes")
+
+    def coin_quotes(*, base_url: str, fetcher: Any) -> list[CoinQuote]:
+        return [
+            CoinQuote(
+                "Георгий Победоносец", "ВТБ", Decimal("15.55"), Decimal("195000"), "RUB"
+            )
+        ]
 
     def rates_stub(**_: Any) -> CbrRates:
         return CbrRates(date=TRADE_DATE, rates={"RUB": Decimal(1)})
 
     monkeypatch.setattr("app.jobs.prices.moex.fetch_quote", moex_quote)
-    monkeypatch.setattr("app.jobs.prices.guldvegt.fetch_quote", unexpected_guldvegt)
+    monkeypatch.setattr(
+        "app.jobs.prices.guldvegt.fetch_bullion_quotes", unexpected_bullion
+    )
+    monkeypatch.setattr("app.jobs.prices.guldvegt.fetch_coin_quotes", coin_quotes)
     monkeypatch.setattr("app.jobs.prices.cbr.fetch_rates", rates_stub)
 
     result = _refresh()
-    assert result.instruments == 1
-    assert result.stored == 1
+    assert result.instruments == 2
+    assert result.stored == 2
     assert result.failed == 0
 
-    rows = db_session.execute(select(Price)).scalars().all()
+    rows = db_session.execute(select(Price).order_by(Price.instrument)).scalars().all()
     assert [(row.instrument, row.instrument_type, row.source) for row in rows] == [
-        ("GLDRUB_TOM", "ticker", "moex")
+        ("GLDRUB_TOM", "ticker", "moex"),
+        ("XAU:COIN:15.55", "metal", "guldvegt"),
     ]

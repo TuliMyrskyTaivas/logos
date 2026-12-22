@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Upstream services.
     guldvegt_url: str = "http://guldvegt:9080"
+    # Shared HMAC key with gûldvegt BEARER_KEY; used to sign reader JWTs.
+    guldvegt_secret: str = ""
     moex_url: str = "https://iss.moex.com"
     cbr_url: str = "https://www.cbr.ru/scripts/XML_daily.asp"
     marketdata_timeout: float = 20.0

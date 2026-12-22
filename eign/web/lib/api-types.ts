@@ -353,15 +353,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Refresh MOEX quotes
-         * @description Fetch MOEX quotes for the user's open positions with ticker or ISIN.
+         * Refresh market quotes
+         * @description Fetch market quotes for the user's open positions.
          *
-         *     The current trade price is used first; when it is unavailable, the close
-         *     of the previous trading day is taken from MOEX ISS history. Quotes are
-         *     stored in the `prices` cache for today, and a same-day manual quote is
-         *     never overwritten.
+         *     MOEX is used for tickers/ISINs, gûldvegt for bullion weights and coins.
+         *     Quotes are stored in the `prices` cache for today, and a same-day manual
+         *     quote is never overwritten.
          */
-        post: operations["refresh_moex_prices_prices_refresh_post"];
+        post: operations["refresh_market_prices_prices_refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3087,7 +3086,7 @@ export interface operations {
             };
         };
     };
-    refresh_moex_prices_prices_refresh_post: {
+    refresh_market_prices_prices_refresh_post: {
         parameters: {
             query?: never;
             header?: never;

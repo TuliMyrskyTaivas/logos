@@ -4,6 +4,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -16,7 +17,12 @@ from ..marketdata.http import make_fetcher
 from ..models import Asset as AssetModel
 from ..models import Price as PriceModel
 from ..models import User as UserModel
-from ..valuation import Instrument, instrument_of
+from ..valuation import (
+    Instrument,
+    bullion_instrument,
+    instrument_of,
+    load_bullion_holdings,
+)
 
 logger = logging.getLogger("eign.jobs.prices")
 
@@ -30,25 +36,6 @@ class RefreshResult:
     skipped_manual: int = 0
     failed: int = 0
     rates: int = 0
-
-
-def _fetch_quote(
-    instrument: Instrument,
-    fetcher: TextFetcher,
-    settings: Settings,
-    *,
-    as_of: date | None = None,
-) -> PriceQuote | None:
-    if instrument.instrument_type == "metal":
-        return guldvegt.fetch_quote(
-            instrument.identifier, base_url=settings.guldvegt_url, fetcher=fetcher
-        )
-    return moex.fetch_quote(
-        instrument.identifier,
-        fetcher=fetcher,
-        base_url=settings.moex_url,
-        as_of=as_of,
-    )
 
 
 def _has_manual_price(session: Session, instrument: str, price_date: date) -> bool:
@@ -67,19 +54,28 @@ def _has_manual_price(session: Session, instrument: str, price_date: date) -> bo
 
 
 def _store(
-    session: Session, instrument: Instrument, quote: PriceQuote, price_date: date
+    session: Session,
+    instrument: Instrument,
+    quote: PriceQuote,
+    price_date: date,
+    *,
+    replace_existing: bool = False,
 ) -> bool:
-    exists = session.execute(
-        select(PriceModel.id)
-        .where(
+    row = session.execute(
+        select(PriceModel).where(
             PriceModel.instrument == instrument.identifier,
             PriceModel.source == quote.source,
             PriceModel.price_date == price_date,
         )
-        .limit(1)
-    ).first()
-    if exists is not None:
-        return False
+    ).scalar_one_or_none()
+    if row is not None:
+        if not replace_existing:
+            return False
+        row.instrument_type = instrument.instrument_type
+        row.price = quote.price
+        row.currency = quote.currency
+        session.flush()
+        return True
 
     session.add(
         PriceModel(
@@ -95,13 +91,173 @@ def _store(
     return True
 
 
-def _collect_instruments(assets: Sequence[AssetModel]) -> list[Instrument]:
-    instruments: dict[Instrument, None] = {}
+def _record_quote(
+    session: Session,
+    instrument: Instrument,
+    quote: PriceQuote | None,
+    price_date: date,
+    result: RefreshResult,
+    *,
+    replace_existing: bool = False,
+) -> None:
+    if quote is None:
+        logger.info(
+            "no quote for %s (%s)",
+            instrument.identifier,
+            instrument.instrument_type,
+        )
+        result.failed += 1
+        return
+    if _has_manual_price(session, instrument.identifier, price_date):
+        result.skipped_manual += 1
+        return
+    if _store(session, instrument, quote, price_date, replace_existing=replace_existing):
+        result.stored += 1
+
+
+def _guldvegt_fetcher(
+    settings: Settings, fetcher: TextFetcher | None
+) -> TextFetcher:
+    if fetcher is not None:
+        return fetcher
+    return make_fetcher(
+        settings.marketdata_timeout,
+        headers=guldvegt.auth_headers(settings.guldvegt_secret),
+    )
+
+
+def refresh_asset_prices(
+    session: Session,
+    assets: Sequence[AssetModel],
+    *,
+    price_date: date,
+    settings: Settings,
+    fetcher: TextFetcher | None = None,
+    replace_existing: bool = False,
+) -> RefreshResult:
+    """Fetch quotes for the given positions and cache them in `prices`.
+
+    MOEX quotes are fetched for tickers/ISINs, gûldvegt quotes for bullion
+    weights and coins. The caller controls the transaction and commits it.
+    """
+    result = RefreshResult()
+    holdings = load_bullion_holdings(session, assets)
+
+    moex_instruments: dict[Instrument, None] = {}
+    bullion_instruments: dict[Instrument, tuple[str, Decimal]] = {}
+    coin_instruments: dict[Instrument, tuple[str, Decimal]] = {}
     for asset in assets:
         instrument = instrument_of(asset)
         if instrument is not None:
-            instruments.setdefault(instrument, None)
-    return list(instruments)
+            if instrument.instrument_type in ("ticker", "isin"):
+                moex_instruments[instrument] = None
+            elif instrument.instrument_type == "metal" and asset.coin_weight is not None:
+                coin_instruments[instrument] = (
+                    (asset.metal_code or "").strip().upper(),
+                    asset.coin_weight,
+                )
+        asset_holdings = holdings.get(asset.id)
+        if asset_holdings:
+            metal_code = (asset.metal_code or "").strip().upper()
+            for weight in asset_holdings:
+                bullion_instruments[bullion_instrument(metal_code, weight)] = (
+                    metal_code,
+                    weight,
+                )
+
+    bullion_metals = {metal_code for metal_code, _ in bullion_instruments.values()}
+    result.instruments = (
+        len(moex_instruments)
+        + len(bullion_instruments)
+        + len(coin_instruments)
+        + len(bullion_metals)
+    )
+
+    moex_fetcher = fetcher or make_fetcher(settings.marketdata_timeout)
+    for instrument in moex_instruments:
+        try:
+            quote = moex.fetch_quote(
+                instrument.identifier,
+                fetcher=moex_fetcher,
+                base_url=settings.moex_url,
+                as_of=price_date,
+            )
+        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+            logger.warning(
+                "price fetch failed for %s (%s): %s",
+                instrument.identifier,
+                instrument.instrument_type,
+                exc,
+            )
+            result.failed += 1
+            continue
+        _record_quote(
+            session,
+            instrument,
+            quote,
+            price_date,
+            result,
+            replace_existing=replace_existing,
+        )
+
+    if bullion_instruments:
+        try:
+            bullion_quotes = guldvegt.fetch_bullion_quotes(
+                base_url=settings.guldvegt_url,
+                fetcher=_guldvegt_fetcher(settings, fetcher),
+            )
+        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+            logger.warning("gûldvegt bullion fetch failed: %s", exc)
+            result.failed += len(bullion_instruments)
+        else:
+            for metal_code in sorted(bullion_metals):
+                generic_instrument = Instrument(metal_code, "metal")
+                generic_quote = guldvegt.max_bullion_price_per_gram(
+                    bullion_quotes, metal_code
+                )
+                _record_quote(
+                    session,
+                    generic_instrument,
+                    generic_quote,
+                    price_date,
+                    result,
+                    replace_existing=replace_existing,
+                )
+            for instrument, (metal_code, weight) in bullion_instruments.items():
+                quote = guldvegt.max_bullion_quote(bullion_quotes, metal_code, weight)
+                _record_quote(
+                    session,
+                    instrument,
+                    quote,
+                    price_date,
+                    result,
+                    replace_existing=replace_existing,
+                )
+
+    if coin_instruments:
+        try:
+            coin_quotes = guldvegt.fetch_coin_quotes(
+                base_url=settings.guldvegt_url,
+                fetcher=_guldvegt_fetcher(settings, fetcher),
+            )
+        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+            logger.warning("gûldvegt coin fetch failed: %s", exc)
+            result.failed += len(coin_instruments)
+        else:
+            for instrument, (metal_code, weight) in coin_instruments.items():
+                quote = guldvegt.max_coin_quote(
+                    coin_quotes, weight, metal_code=metal_code
+                )
+                _record_quote(
+                    session,
+                    instrument,
+                    quote,
+                    price_date,
+                    result,
+                    replace_existing=replace_existing,
+                )
+
+    return result
 
 
 def refresh_prices(
@@ -117,45 +273,19 @@ def refresh_prices(
     overwritten.
     """
     settings = settings or get_settings()
-    fetcher = fetcher or make_fetcher(settings.marketdata_timeout)
     price_date = today or date.today()
-    result = RefreshResult()
 
     with backend_session_scope() as session:
         assets = session.execute(
             select(AssetModel).options(joinedload(AssetModel.asset_class))
         ).scalars().all()
-        instruments = _collect_instruments(assets)
-        result.instruments = len(instruments)
-
-        for instrument in instruments:
-            try:
-                quote = _fetch_quote(instrument, fetcher, settings, as_of=price_date)
-            except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
-                logger.warning(
-                    "price fetch failed for %s (%s): %s",
-                    instrument.identifier,
-                    instrument.instrument_type,
-                    exc,
-                )
-                result.failed += 1
-                continue
-
-            if quote is None:
-                logger.info(
-                    "no quote for %s (%s)",
-                    instrument.identifier,
-                    instrument.instrument_type,
-                )
-                result.failed += 1
-                continue
-
-            if _has_manual_price(session, instrument.identifier, price_date):
-                result.skipped_manual += 1
-                continue
-
-            if _store(session, instrument, quote, price_date):
-                result.stored += 1
+        result = refresh_asset_prices(
+            session,
+            assets,
+            price_date=price_date,
+            settings=settings,
+            fetcher=fetcher,
+        )
 
         currencies = {asset.currency.upper() for asset in assets}
         currencies |= {
@@ -165,8 +295,9 @@ def refresh_prices(
         }
         currencies.discard("RUB")
         if currencies:
+            cbr_fetcher = fetcher or make_fetcher(settings.marketdata_timeout)
             try:
-                cbr_rates = cbr.fetch_rates(fetcher=fetcher, base_url=settings.cbr_url)
+                cbr_rates = cbr.fetch_rates(fetcher=cbr_fetcher, base_url=settings.cbr_url)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("CBR rates fetch failed: %s", exc)
                 cbr_rates = None

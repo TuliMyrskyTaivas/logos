@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from datetime import date
 from decimal import Decimal
 from typing import cast
@@ -12,17 +11,13 @@ from sqlalchemy.orm import Session, joinedload
 from ..auth import get_current_user
 from ..config import Settings, get_settings
 from ..database import get_frontend_db
-from ..marketdata import moex
-from ..marketdata.base import PriceQuote
-from ..marketdata.http import make_fetcher
+from ..jobs.prices import refresh_asset_prices
 from ..models import Asset as AssetModel
 from ..models import Price as PriceModel
 from ..models import User as UserModel
 from ..schemas import Price, PriceCreate, PriceInstrumentType, PriceRefreshResult
-from ..valuation import Instrument, instrument_of
 
 router = APIRouter(prefix="/prices", tags=["prices"])
-logger = logging.getLogger("eign.prices")
 
 
 def _to_api_price(row: PriceModel) -> Price:
@@ -35,51 +30,6 @@ def _to_api_price(row: PriceModel) -> Price:
         price=float(row.price),
         currency=row.currency,
     )
-
-
-def _has_manual_price(session: Session, instrument: str, price_date: date) -> bool:
-    return (
-        session.execute(
-            select(PriceModel.id)
-            .where(
-                PriceModel.instrument == instrument,
-                PriceModel.source == "manual",
-                PriceModel.price_date == price_date,
-            )
-            .limit(1)
-        ).first()
-        is not None
-    )
-
-
-def _upsert_quote(
-    session: Session,
-    instrument: Instrument,
-    quote: PriceQuote,
-    price_date: date,
-) -> None:
-    row = session.execute(
-        select(PriceModel).where(
-            PriceModel.instrument == instrument.identifier,
-            PriceModel.source == quote.source,
-            PriceModel.price_date == price_date,
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        session.add(
-            PriceModel(
-                instrument=instrument.identifier,
-                instrument_type=instrument.instrument_type,
-                source=quote.source,
-                price_date=price_date,
-                price=quote.price,
-                currency=quote.currency,
-            )
-        )
-        return
-    row.instrument_type = instrument.instrument_type
-    row.price = quote.price
-    row.currency = quote.currency
 
 
 @router.post(
@@ -138,19 +88,18 @@ def create_manual_price(
 @router.post(
     "/refresh",
     response_model=PriceRefreshResult,
-    summary="Refresh MOEX quotes",
+    summary="Refresh market quotes",
 )
-def refresh_moex_prices(
+def refresh_market_prices(
     user: UserModel = Depends(get_current_user),
     settings: Settings = Depends(get_settings),
     session: Session = Depends(get_frontend_db),
 ) -> PriceRefreshResult:
-    """Fetch MOEX quotes for the user's open positions with ticker or ISIN.
+    """Fetch market quotes for the user's open positions.
 
-    The current trade price is used first; when it is unavailable, the close
-    of the previous trading day is taken from MOEX ISS history. Quotes are
-    stored in the `prices` cache for today, and a same-day manual quote is
-    never overwritten.
+    MOEX is used for tickers/ISINs, gûldvegt for bullion weights and coins.
+    Quotes are stored in the `prices` cache for today, and a same-day manual
+    quote is never overwritten.
     """
     price_date = date.today()
     assets = session.execute(
@@ -159,50 +108,18 @@ def refresh_moex_prices(
         .where(AssetModel.owner_id == user.id, AssetModel.quantity > 0)
         .order_by(AssetModel.id)
     ).scalars().all()
-
-    instruments: dict[Instrument, None] = {}
-    for asset in assets:
-        instrument = instrument_of(asset)
-        if instrument is not None and instrument.instrument_type in ("ticker", "isin"):
-            instruments.setdefault(instrument, None)
-
-    fetcher = make_fetcher(settings.marketdata_timeout)
-    stored = 0
-    skipped_manual = 0
-    failed = 0
-
-    for instrument in instruments:
-        try:
-            quote = moex.fetch_quote(
-                instrument.identifier,
-                fetcher=fetcher,
-                base_url=settings.moex_url,
-                as_of=price_date,
-            )
-        except Exception as exc:  # noqa: BLE001 - one provider failure must not stop the run
-            logger.warning(
-                "MOEX price fetch failed for %s (%s): %s",
-                instrument.identifier,
-                instrument.instrument_type,
-                exc,
-            )
-            failed += 1
-            continue
-
-        if quote is None:
-            failed += 1
-            continue
-        if _has_manual_price(session, instrument.identifier, price_date):
-            skipped_manual += 1
-            continue
-        _upsert_quote(session, instrument, quote, price_date)
-        stored += 1
-
+    result = refresh_asset_prices(
+        session,
+        assets,
+        price_date=price_date,
+        settings=settings,
+        replace_existing=True,
+    )
     session.commit()
     return PriceRefreshResult(
         asOf=price_date,
-        instruments=len(instruments),
-        stored=stored,
-        skippedManual=skipped_manual,
-        failed=failed,
+        instruments=result.instruments,
+        stored=result.stored,
+        skippedManual=result.skipped_manual,
+        failed=result.failed,
     )

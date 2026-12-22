@@ -886,18 +886,16 @@ paths:
     post:
       tags:
       - prices
-      summary: Refresh MOEX quotes
-      description: 'Fetch MOEX quotes for the user''s open positions with ticker or ISIN.
+      summary: Refresh market quotes
+      description: 'Fetch market quotes for the user''s open positions.
 
 
-        The current trade price is used first; when it is unavailable, the close
+        MOEX is used for tickers/ISINs, gûldvegt for bullion weights and coins.
 
-        of the previous trading day is taken from MOEX ISS history. Quotes are
+        Quotes are stored in the `prices` cache for today, and a same-day manual
 
-        stored in the `prices` cache for today, and a same-day manual quote is
-
-        never overwritten.'
-      operationId: refresh_moex_prices_prices_refresh_post
+        quote is never overwritten.'
+      operationId: refresh_market_prices_prices_refresh_post
       responses:
         '200':
           description: Successful Response
