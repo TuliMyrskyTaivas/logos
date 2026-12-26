@@ -5,6 +5,7 @@ import {
   fetchAssets,
   fetchIncomePage,
   fetchIncomeSummary,
+  fetchIncomeYears,
 } from "@/lib/api";
 import { resolveIdentity } from "@/lib/identity";
 import {
@@ -38,6 +39,27 @@ function parseIncomeType(value: SearchParamValue): IncomeType | undefined {
     : undefined;
 }
 
+function parseCompareYears(value: SearchParamValue): number[] | null {
+  const raw = firstValue(value);
+  if (raw === undefined) return null;
+  const years = raw
+    .split(",")
+    .map((part) => Number(part.trim()))
+    .filter((year) => Number.isInteger(year) && year >= 2000 && year <= 2200);
+  return [...new Set(years)].sort((a, b) => b - a);
+}
+
+function resolveCompareYears(
+  value: SearchParamValue,
+  selectedYear: number,
+  availableYears: readonly number[],
+): number[] {
+  const explicit = parseCompareYears(value);
+  if (explicit !== null && explicit.length > 0) return explicit;
+  const previous = availableYears.filter((year) => year < selectedYear);
+  return [...new Set([selectedYear, ...previous])].sort((a, b) => b - a);
+}
+
 export default async function IncomePage({
   searchParams,
 }: {
@@ -59,7 +81,7 @@ export default async function IncomePage({
   const sortDir = parseSortDir(params.dir, "desc");
 
   try {
-    const [incomePage, summary, assets] = await Promise.all([
+    const [incomePage, summary, assets, availableYears] = await Promise.all([
       fetchIncomePage(identity, {
         limit: pageSize,
         offset: (page - 1) * pageSize,
@@ -73,12 +95,25 @@ export default async function IncomePage({
       }),
       fetchIncomeSummary(identity, year),
       fetchAssets(identity),
+      fetchIncomeYears(identity),
     ]);
+    const compareYears = resolveCompareYears(params.compare, year, availableYears);
+    const compareOptions = [
+      ...new Set([year, ...compareYears, ...availableYears]),
+    ].sort((a, b) => b - a);
+    const compareSummaries = await Promise.all(
+      compareYears.map((compareYear) =>
+        compareYear === year ? summary : fetchIncomeSummary(identity, compareYear),
+      ),
+    );
     return (
       <IncomeView
         rows={incomePage.items}
         total={incomePage.total}
         summary={summary}
+        compareYears={compareYears}
+        compareOptions={compareOptions}
+        compareSummaries={compareSummaries}
         assets={assets}
         page={page}
         pageSize={pageSize}
@@ -95,7 +130,7 @@ export default async function IncomePage({
       <ApiErrorPanel
         title="Income is unavailable"
         detail={describeError(error)}
-        hint="The page reads /income, /income/summary and /assets from the Eign API."
+        hint="The page reads /income, /income/summary, /income/years and /assets from the Eign API."
       />
     );
   }

@@ -321,6 +321,7 @@ value as gûldvegt's `GULDVEGT_BEARER_KEY`).
 | GET/POST | `/income-plan`, PATCH/DELETE `/income-plan/{planId}` | planned income per position and month: per-unit amount, tax rate, derived gross/net and progress from actual income |
 | GET/POST | `/income`, PATCH/DELETE `/income/{id}` | income plan/fact per position and month; `plannedAmountNet` is shown after the user's income tax; the list supports filters, search, sorting and optional pagination |
 | GET | `/income/summary` | plan/fact per month of a year in the base currency; planned totals are net of income tax and include active income plans |
+| GET | `/income/years` | years with income rows or active income plans, newest first |
 | POST | `/prices` | manual quote for an instrument |
 | GET | `/portfolio/summary` | current value, allocation by class, unpriced positions, income and planned income YTD (planned after tax) |
 | GET | `/portfolio/performance` | TWR, XIRR, annualised volatility, max drawdown, Sharpe/Sortino |
@@ -397,8 +398,9 @@ shown with the “Show zero-size positions” checkbox while their history stays
 in the database), `/trades` (trade history, registration and corrections
 with position recalculation), `/plan` (monthly financial plan: trade plans and
 income plans with per-unit amount, tax rate and progress from actual income),
-`/income` (income plan/fact per year with execution to date; planned amounts
-are shown net of income tax and include active income plans) and `/goals`
+`/income` (income plan/fact per year with execution to date, a comparison
+chart of actual income by selected years, and planned amounts net of income
+tax including active income plans) and `/goals`
 (target value in a currency or grams of metal, target return and target
 allocation). Positions, trades and income tables use server-side pagination
 (10/25/50/100 rows, default 50; the selected page size is stored per page in

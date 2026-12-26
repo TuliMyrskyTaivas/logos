@@ -1262,6 +1262,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /income/years:
+    get:
+      tags:
+      - income
+      summary: List income years
+      description: Return distinct years with income rows or active income plans, newest first.
+      operationId: list_income_years_income_years_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  type: integer
+                type: array
+                title: Response List Income Years Income Years Get
   /income/{incomeId}:
     patch:
       tags:

@@ -116,6 +116,21 @@ def test_income_is_isolated_between_users(
     assert _income(client, bob, assetId=asset["id"], plannedAmount=1).status_code == 404
 
 
+def test_income_years_lists_distinct_years_newest_first(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    _income(client, admin, assetId=asset["id"], month="2023-05-10", actualAmount=100)
+    _income(client, admin, assetId=asset["id"], month="2025-01-10", plannedAmount=200)
+    _income(client, admin, assetId=asset["id"], month="2024-03-10", actualAmount=50)
+
+    response = client.get("/income/years", headers=admin)
+    assert response.status_code == 200, response.text
+    assert response.json() == [2025, 2024, 2023]
+
+
 def test_summary_groups_months_and_converts_currency(
     client: TestClient,
     admin: dict[str, str],

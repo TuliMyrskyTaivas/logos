@@ -12,6 +12,7 @@ from ..auth import get_current_user
 from ..database import get_frontend_db
 from ..income_tax import net_of_income_tax
 from ..models import Asset as AssetModel
+from ..models import IncomePlan as IncomePlanModel
 from ..models import IncomePlanFact as IncomeModel
 from ..models import User as UserModel
 from ..reporting import income_monthly_totals
@@ -218,6 +219,35 @@ def get_income_summary(
         plannedYearToDate=_money(sum((item.planned for item in totals), Decimal(0))),
         actualYearToDate=_money(sum((item.actual for item in totals), Decimal(0))),
         unconvertedCount=unconverted,
+    )
+
+
+@router.get(
+    "/years",
+    response_model=list[int],
+    summary="List income years",
+)
+def list_income_years(
+    user: UserModel = Depends(get_current_user),
+    session: Session = Depends(get_frontend_db),
+) -> list[int]:
+    """Return distinct years with income rows or active income plans, newest first."""
+    income_months = session.execute(
+        select(IncomeModel.month)
+        .where(IncomeModel.owner_id == user.id)
+        .distinct()
+    ).scalars().all()
+    plan_months = session.execute(
+        select(IncomePlanModel.month)
+        .where(
+            IncomePlanModel.owner_id == user.id,
+            IncomePlanModel.status != "cancelled",
+        )
+        .distinct()
+    ).scalars().all()
+    return sorted(
+        {month.year for month in income_months} | {month.year for month in plan_months},
+        reverse=True,
     )
 
 

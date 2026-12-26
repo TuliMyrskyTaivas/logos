@@ -133,7 +133,7 @@ def upgrade() -> None:
                 continue
             series = metric_rows.set_index('end_date')['value'].astype(float)
             series = series[~series.index.duplicated(keep='first')]
-            data[code] = series.reindex(dates).sort_index()
+            data[code] = cast(pd.Series, series.reindex(dates).sort_index())
 
         dsri = calculator.dsri(data)
         gmi = calculator.gmi(data)

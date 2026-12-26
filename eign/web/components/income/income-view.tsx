@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useState } from "react";
 
 import {
@@ -14,9 +14,10 @@ import {
 import { deleteResource } from "@/lib/client-api";
 import { formatMoney, formatPercent, formatSignedMoney } from "@/lib/format";
 import { toneOf } from "@/lib/metrics";
-import type { PageSize, SortDirection } from "@/lib/pagination";
+import { updateQuery, type PageSize, type SortDirection } from "@/lib/pagination";
 
 import { IncomeChart } from "@/components/income/income-chart";
+import { IncomeComparisonChart } from "@/components/income/income-comparison-chart";
 import { IncomeForm } from "@/components/income/income-form";
 import { IncomeTable } from "@/components/income/income-table";
 import { KpiCard } from "@/components/kpi-card";
@@ -55,6 +56,9 @@ export function IncomeView({
   rows,
   total,
   summary,
+  compareYears,
+  compareOptions,
+  compareSummaries,
   assets,
   page,
   pageSize,
@@ -68,6 +72,9 @@ export function IncomeView({
   rows: IncomePlanFact[];
   total: number;
   summary: IncomeSummary;
+  compareYears: number[];
+  compareOptions: number[];
+  compareSummaries: IncomeSummary[];
   assets: readonly Asset[];
   page: number;
   pageSize: PageSize;
@@ -79,10 +86,24 @@ export function IncomeView({
   sortDir: SortDirection;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [target, setTarget] = useState<FormTarget | null>(null);
   const [deleting, setDeleting] = useState<IncomePlanFact | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  function toggleCompareYear(year: number) {
+    const selected = new Set(compareYears);
+    if (selected.has(year)) {
+      if (selected.size === 1) return;
+      selected.delete(year);
+    } else {
+      selected.add(year);
+    }
+    const next = [...selected].sort((a, b) => b - a).join(",");
+    router.push(updateQuery(pathname, searchParams, { compare: next }), { scroll: false });
+  }
 
   const handleEdit = useCallback((row: IncomePlanFact) => {
     setTarget({ kind: "edit", row });
@@ -199,6 +220,35 @@ export function IncomeView({
         description={`Per month of ${summary.year} in ${summary.baseCurrency}; plan is net of income tax`}
       >
         <IncomeChart summary={summary} />
+      </SectionCard>
+
+      <SectionCard
+        title="Actual income by year"
+        description={`Compare actual income per month across years in ${summary.baseCurrency}`}
+        action={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {compareOptions.map((year) => {
+              const selected = compareYears.includes(year);
+              return (
+                <Button
+                  key={year}
+                  size="sm"
+                  variant={selected ? "primary" : "secondary"}
+                  aria-pressed={selected}
+                  onClick={() => toggleCompareYear(year)}
+                >
+                  {year}
+                </Button>
+              );
+            })}
+          </div>
+        }
+      >
+        <IncomeComparisonChart
+          summaries={compareSummaries}
+          options={compareOptions}
+          currency={summary.baseCurrency}
+        />
       </SectionCard>
 
       <SectionCard
