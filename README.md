@@ -85,7 +85,8 @@ bullion and investment coin quotes over HTTP:
 - **Generated code** in `internal/generated/openapi/` is produced with
   [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen) from the spec
   (`codegen.yaml` for models, `codegen-server.yaml` for the echo server).
-- **Service implementation** in `internal/api/` returns sample quote data.
+- **Service implementation** in `internal/api/` aggregates quotes from
+  upstream providers (Sberbank, VTB, Zolotoy Zapas, Zoloto MD).
 
 Run it with:
 
@@ -93,6 +94,125 @@ Run it with:
 cd gûldvegt
 go run ./cmd/api
 ```
+
+The service requires `BEARER_KEY` (HMAC signing key) and `METRICS_URL`
+(Prometheus metrics address/path) to be set; see `gûldvegt/AGENTS.md`.
+
+### Public API
+
+The service listens on port `9080` (`http://localhost:9080` locally and in the
+Docker Compose setup). The contract-first OpenAPI 3.2 description lives in
+`gûldvegt/api/openapi.yaml`.
+
+#### Authentication
+
+All quote endpoints require a bearer token:
+
+```http
+Authorization: Bearer <token>
+```
+
+The token is a JWT signed with HMAC-SHA256 using the shared `BEARER_KEY`
+(`GULDVEGT_BEARER_KEY` in `.env`). Required claims:
+
+| Claim | Type   | Description                                        |
+| ----- | ------ | -------------------------------------------------- |
+| `name`| string | Client name (logged for audit)                     |
+| `role`| string | Must be `reader`                                   |
+| `exp` | number | Expiration timestamp; tokens without it are denied |
+
+Missing or invalid tokens return `401 Unauthorized`; a valid token with a
+non-`reader` role returns `403 Forbidden`. The `GET /health` endpoint is
+public and does not require a token.
+
+#### Endpoints
+
+| Method | Path                | Auth   | Description                              |
+| ------ | ------------------- | ------ | ---------------------------------------- |
+| GET    | `/health`           | none   | Liveness probe: `{"status":"ok"}`        |
+| GET    | `/quotes/bullions`  | Bearer | Gold/silver bullion quotes               |
+| GET    | `/quotes/coins`     | Bearer | Investment gold coin quotes              |
+
+#### `GET /quotes/bullions`
+
+Returns a JSON array of bullion quotes. Providers are queried concurrently; a
+failed provider does not fail the request while at least one other provider
+returns quotes. The result is sorted by `vendor` and then by `weight` (grams).
+
+Example response:
+
+```json
+[
+  {
+    "date": "2026-08-22",
+    "vendor": "Sberbank",
+    "metal": "gold",
+    "weight": 100,
+    "buyPrice": 650000,
+    "sellPrice": 660000,
+    "spread": 1.52,
+    "currency": "RUB"
+  }
+]
+```
+
+| Field       | Type   | Description                                              |
+| ----------- | ------ | -------------------------------------------------------- |
+| `date`      | string | Quote date in `YYYY-MM-DD` format                        |
+| `vendor`    | string | Bullion vendor name                                      |
+| `metal`     | string | Metal: `gold` or `silver`                                |
+| `weight`    | number | Bullion weight in grams                                  |
+| `buyPrice`  | number | Buy price                                                |
+| `sellPrice` | number | Sell price                                               |
+| `spread`    | number | Spread between sell and buy prices in percent            |
+| `currency`  | string | Price currency: `RUB` or `USD`                           |
+
+The spread is computed as `(sellPrice - buyPrice) / sellPrice * 100`.
+
+#### `GET /quotes/coins`
+
+Returns a JSON array of investment coin quotes from all active dealers. The
+result is sorted by `dealer`, `name` and then `weight` (grams).
+
+Example response:
+
+```json
+[
+  {
+    "name": "Георгий Победоносец",
+    "date": "2026-08-22",
+    "dealer": "Sberbank",
+    "weight": 7.78,
+    "buyPrice": 50000,
+    "sellPrice": 52000,
+    "spread": 3.85,
+    "currency": "RUB"
+  }
+]
+```
+
+| Field       | Type   | Description                                              |
+| ----------- | ------ | -------------------------------------------------------- |
+| `name`      | string | Coin name                                                |
+| `date`      | string | Quote date in `YYYY-MM-DD` format                        |
+| `dealer`    | string | Coin dealer name                                         |
+| `weight`    | number | Pure metal weight of one coin in grams                   |
+| `buyPrice`  | number | Buy price                                                |
+| `sellPrice` | number | Sell price                                               |
+| `spread`    | number | Spread between sell and buy prices in percent            |
+| `currency`  | string | Price currency: `RUB` or `USD`                           |
+
+#### Errors
+
+| Status | Meaning                                                                 |
+| ------ | ----------------------------------------------------------------------- |
+| `401`  | Missing or invalid bearer token                                         |
+| `403`  | Token role is not `reader`                                              |
+| `503`  | None of the upstream providers returned any quote                       |
+
+On `503` the body has the shape `{"error": "<reason>"}`. If only some
+providers fail, the response is still `200 OK` and contains quotes from the
+providers that succeeded.
 
 ## Mímir
 
