@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
@@ -68,6 +69,28 @@ def test_refresh_updates_only_open_assets_with_ticker_or_isin(
         ("SBER", "ticker", "moex"),
     ]
     assert all(row.price_date == date.today() for row in prices)
+
+
+def test_refresh_fetches_moex_quotes_in_parallel(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asset_factory(name="SBER", ticker="SBER", quantity=10)
+    asset_factory(name="GAZP", ticker="GAZP", quantity=10)
+    barrier = threading.Barrier(2)
+
+    def moex_quote(identifier: str, **_: Any) -> PriceQuote:
+        barrier.wait(timeout=5)
+        return PriceQuote(Decimal("100"), "RUB", "moex")
+
+    monkeypatch.setattr("app.jobs.prices.moex.fetch_quote", moex_quote)
+
+    result = _refresh(client, admin)
+
+    assert result["stored"] == 2
+    assert result["failed"] == 0
 
 
 def test_refresh_keeps_same_day_manual_quote(

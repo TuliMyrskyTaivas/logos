@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -25,6 +26,8 @@ from ..valuation import (
 )
 
 logger = logging.getLogger("eign.jobs.prices")
+
+MAX_PRICE_FETCH_WORKERS = 8
 
 
 @dataclass
@@ -174,88 +177,117 @@ def refresh_asset_prices(
     )
 
     moex_fetcher = fetcher or make_fetcher(settings.marketdata_timeout)
-    for instrument in moex_instruments:
-        try:
-            quote = moex.fetch_quote(
+    task_count = (
+        len(moex_instruments)
+        + (1 if bullion_instruments else 0)
+        + (1 if coin_instruments else 0)
+    )
+    if task_count == 0:
+        return result
+
+    with ThreadPoolExecutor(
+        max_workers=min(MAX_PRICE_FETCH_WORKERS, task_count),
+        thread_name_prefix="eign-price",
+    ) as executor:
+        moex_futures: dict[Future[PriceQuote | None], Instrument] = {
+            executor.submit(
+                moex.fetch_quote,
                 instrument.identifier,
                 fetcher=moex_fetcher,
                 base_url=settings.moex_url,
                 as_of=price_date,
-            )
-        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
-            logger.warning(
-                "price fetch failed for %s (%s): %s",
-                instrument.identifier,
-                instrument.instrument_type,
-                exc,
-            )
-            result.failed += 1
-            continue
-        _record_quote(
-            session,
-            instrument,
-            quote,
-            price_date,
-            result,
-            replace_existing=replace_existing,
-        )
-
-    if bullion_instruments:
-        try:
-            bullion_quotes = guldvegt.fetch_bullion_quotes(
+            ): instrument
+            for instrument in moex_instruments
+        }
+        bullion_future: Future[list[guldvegt.BullionQuote]] | None = None
+        if bullion_instruments:
+            bullion_future = executor.submit(
+                guldvegt.fetch_bullion_quotes,
                 base_url=settings.guldvegt_url,
                 fetcher=_guldvegt_fetcher(settings, fetcher),
             )
-        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
-            logger.warning("gûldvegt bullion fetch failed: %s", exc)
-            result.failed += len(bullion_instruments)
-        else:
-            for metal_code in sorted(bullion_metals):
-                generic_instrument = Instrument(metal_code, "metal")
-                generic_quote = guldvegt.max_bullion_price_per_gram(
-                    bullion_quotes, metal_code
-                )
-                _record_quote(
-                    session,
-                    generic_instrument,
-                    generic_quote,
-                    price_date,
-                    result,
-                    replace_existing=replace_existing,
-                )
-            for instrument, (metal_code, weight) in bullion_instruments.items():
-                quote = guldvegt.max_bullion_quote(bullion_quotes, metal_code, weight)
-                _record_quote(
-                    session,
-                    instrument,
-                    quote,
-                    price_date,
-                    result,
-                    replace_existing=replace_existing,
-                )
-
-    if coin_instruments:
-        try:
-            coin_quotes = guldvegt.fetch_coin_quotes(
+        coin_future: Future[list[guldvegt.CoinQuote]] | None = None
+        if coin_instruments:
+            coin_future = executor.submit(
+                guldvegt.fetch_coin_quotes,
                 base_url=settings.guldvegt_url,
                 fetcher=_guldvegt_fetcher(settings, fetcher),
             )
-        except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
-            logger.warning("gûldvegt coin fetch failed: %s", exc)
-            result.failed += len(coin_instruments)
-        else:
-            for instrument, (metal_code, weight) in coin_instruments.items():
-                quote = guldvegt.max_coin_quote(
-                    coin_quotes, weight, metal_code=metal_code
+
+        for future in as_completed(moex_futures):
+            instrument = moex_futures[future]
+            try:
+                quote = future.result()
+            except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+                logger.warning(
+                    "price fetch failed for %s (%s): %s",
+                    instrument.identifier,
+                    instrument.instrument_type,
+                    exc,
                 )
-                _record_quote(
-                    session,
-                    instrument,
-                    quote,
-                    price_date,
-                    result,
-                    replace_existing=replace_existing,
-                )
+                result.failed += 1
+                continue
+            _record_quote(
+                session,
+                instrument,
+                quote,
+                price_date,
+                result,
+                replace_existing=replace_existing,
+            )
+
+        if bullion_future is not None:
+            try:
+                bullion_quotes = bullion_future.result()
+            except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+                logger.warning("gûldvegt bullion fetch failed: %s", exc)
+                result.failed += len(bullion_instruments)
+            else:
+                for metal_code in sorted(bullion_metals):
+                    generic_instrument = Instrument(metal_code, "metal")
+                    generic_quote = guldvegt.max_bullion_price_per_gram(
+                        bullion_quotes, metal_code
+                    )
+                    _record_quote(
+                        session,
+                        generic_instrument,
+                        generic_quote,
+                        price_date,
+                        result,
+                        replace_existing=replace_existing,
+                    )
+                for instrument, (metal_code, weight) in bullion_instruments.items():
+                    quote = guldvegt.max_bullion_quote(
+                        bullion_quotes, metal_code, weight
+                    )
+                    _record_quote(
+                        session,
+                        instrument,
+                        quote,
+                        price_date,
+                        result,
+                        replace_existing=replace_existing,
+                    )
+
+        if coin_future is not None:
+            try:
+                coin_quotes = coin_future.result()
+            except Exception as exc:  # noqa: BLE001 - one provider must not stop the run
+                logger.warning("gûldvegt coin fetch failed: %s", exc)
+                result.failed += len(coin_instruments)
+            else:
+                for instrument, (metal_code, weight) in coin_instruments.items():
+                    quote = guldvegt.max_coin_quote(
+                        coin_quotes, weight, metal_code=metal_code
+                    )
+                    _record_quote(
+                        session,
+                        instrument,
+                        quote,
+                        price_date,
+                        result,
+                        replace_existing=replace_existing,
+                    )
 
     return result
 
