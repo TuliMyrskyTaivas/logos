@@ -1,7 +1,7 @@
 import argparse
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 from urllib.parse import quote
 
 import numpy as np
@@ -116,11 +116,11 @@ def recalculate_indicators(projection: pd.Series) -> pd.Series:
     Includes profit, cash flow and margin indicators that respond to changes
     in revenue, costs, depreciation and interest.
     """
-    rev = projection.get("revenue", 0)
-    cogs = projection.get("cogs", 0)
-    sga = projection.get("sga", 0)
-    depr = projection.get("depreciation", 0)
-    int_exp = projection.get("interest_expense", 0)
+    rev = float(cast(float, projection.get("revenue", 0)))
+    cogs = float(cast(float, projection.get("cogs", 0)))
+    sga = float(cast(float, projection.get("sga", 0)))
+    depr = float(cast(float, projection.get("depreciation", 0)))
+    int_exp = float(cast(float, projection.get("interest_expense", 0)))
 
     # EBITDA and operating profit
     ebitda = rev - cogs - sga
@@ -138,13 +138,12 @@ def recalculate_indicators(projection: pd.Series) -> pd.Series:
     projection["net_profit"] = net_profit
 
     # Cash flow indicators
-    cfo = projection.get("cfo")
-    if pd.isna(cfo):
-        cfo = net_profit + depr
+    cfo_value = projection.get("cfo")
+    cfo = net_profit + depr if cfo_value is None or bool(pd.isna(cast(float, cfo_value))) else float(cast(float, cfo_value))
     projection["cfo"] = cfo
 
-    capex = projection.get("capex", np.nan)
-    projection["free_cash_flow"] = cfo - capex if pd.notna(capex) else np.nan
+    capex = float(cast(float, projection.get("capex", np.nan)))
+    projection["free_cash_flow"] = cfo - capex if not bool(pd.isna(capex)) else np.nan
 
     # Margin indicators
     projection["operating_margin"] = op_profit / rev if rev else np.nan
@@ -163,11 +162,11 @@ def breakeven_analysis(base: pd.Series) -> float:
         FC = SGA + Depreciation
         v  = COGS / Revenue  (variable costs per 1 rub. revenue)
     """
-    rev = base.get("revenue", np.nan)
-    cogs = base.get("cogs", np.nan)
-    sga = base.get("sga", 0)
-    depr = base.get("depreciation", 0)
-    if pd.isna(rev) or pd.isna(cogs) or rev == 0:
+    rev = float(cast(float, base.get("revenue", np.nan)))
+    cogs = float(cast(float, base.get("cogs", np.nan)))
+    sga = float(cast(float, base.get("sga", 0)))
+    depr = float(cast(float, base.get("depreciation", 0)))
+    if bool(pd.isna(rev)) or bool(pd.isna(cogs)) or rev == 0:
         return np.nan
 
     fixed_costs = sga + depr
@@ -222,7 +221,7 @@ def play_scenario(
         elif operator == "set":
             forecast[metric_code] = value
         elif operator == "scale_to_revenue":
-            if "revenue" in forecast.index and forecast["revenue"] != 0:
+            if "revenue" in forecast.index and float(cast(float, forecast["revenue"])) != 0:
                 ratio = abs(base[metric_code]) / base["revenue"]
                 forecast[metric_code] = -abs(forecast["revenue"] * ratio)
         else:
@@ -388,7 +387,7 @@ def save_simulation_results(
 
     scenarios: List[dict[str, Any]] = []
     for row in forecast.itertuples():
-        scenario_code = str(row.Index).lower()
+        scenario_code = str(row[0]).lower()
         metrics: Dict[str, float] = {}
         for indicator in forecast.columns:
             metric_code = indicator.replace(" ", "_").replace(",", "").replace("%", "").lower()

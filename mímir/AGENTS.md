@@ -99,5 +99,6 @@ database access to that transaction.
 ## Rules
 
 - Do not commit secrets, `.env` files, or certificates (`certs/`).
-- After edits, run `python -m compileall app` from the `mímir/` directory to
-  validate syntax.
+- After edits to Python code, run basedpyright (`python -m basedpyright` from
+  the repository root) and ensure it reports no errors or warnings. Also run
+  `python -m compileall app` from the `mímir/` directory to validate syntax.

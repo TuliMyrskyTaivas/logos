@@ -63,16 +63,27 @@ def engine() -> Generator[Engine, None, None]:
 
     test_engine = create_engine(_make_url(TEST_DB))
 
-    # Point Alembic (whose env.py reads DATABASE_URL from the root database.py)
-    # at the test database, and provide the role passwords the migrations need.
+    # Point Alembic (whose env.py reads DATABASE_URL and DB_NAME from the root
+    # database.py) at the test database, and provide the role passwords the
+    # migrations need.
+    os.environ.update(
+        {
+            "POSTGRES_HOST": DB_HOST,
+            "POSTGRES_PORT": str(DB_PORT),
+            "POSTGRES_USER": DB_USER,
+            "POSTGRES_PASSWORD": DB_PASSWORD,
+            "POSTGRES_DB": TEST_DB,
+            "IMPORTER_PASSWORD": ENV.get("IMPORTER_PASSWORD", ""),
+            "ANALYST_PASSWORD": ENV.get("ANALYST_PASSWORD", ""),
+        }
+    )
+
     import database as root_database
     from alembic import command
     from alembic.config import Config
 
     # configparser treats `%` as an interpolation marker, so escape it.
     root_database.DATABASE_URL = _make_url(TEST_DB).render_as_string(hide_password=False).replace("%", "%%")
-    os.environ["IMPORTER_PASSWORD"] = ENV.get("IMPORTER_PASSWORD", "")
-    os.environ["ANALYST_PASSWORD"] = ENV.get("ANALYST_PASSWORD", "")
 
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     command.upgrade(cfg, "head")

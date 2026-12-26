@@ -208,10 +208,14 @@ def test_guldvegt_bullion_quotes_use_the_maximum_buy_price_for_weight() -> None:
     assert quote.price == Decimal("6600")
     assert quote.currency == "RUB"
     assert quote.source == "guldvegt"
-    assert guldvegt.max_bullion_quote(quotes, "XAU", Decimal("1")).price == Decimal("7000")
+    quote_one_gram = guldvegt.max_bullion_quote(quotes, "XAU", Decimal("1"))
+    assert quote_one_gram is not None
+    assert quote_one_gram.price == Decimal("7000")
     assert guldvegt.max_bullion_quote(quotes, "XAU", Decimal("10")) is None
     assert guldvegt.max_bullion_quote(quotes, "XPT", Decimal("100")) is None
-    assert guldvegt.max_bullion_price_per_gram(quotes, "XAU").price == Decimal("7000")
+    quote_per_gram = guldvegt.max_bullion_price_per_gram(quotes, "XAU")
+    assert quote_per_gram is not None
+    assert quote_per_gram.price == Decimal("7000")
     assert guldvegt.max_bullion_price_per_gram(quotes, "XPT") is None
 
 
@@ -232,6 +236,8 @@ def test_guldvegt_coin_quotes_use_the_maximum_buy_price_for_weight() -> None:
     assert quote.price == Decimal("52000")
     assert quote.currency == "RUB"
     assert quote.source == "guldvegt"
-    assert guldvegt.max_coin_quote(quotes, Decimal("7.78")).price == Decimal("30000")
+    quote_small = guldvegt.max_coin_quote(quotes, Decimal("7.78"))
+    assert quote_small is not None
+    assert quote_small.price == Decimal("30000")
     assert guldvegt.max_coin_quote(quotes, Decimal("1")) is None
     assert guldvegt.max_coin_quote(quotes, Decimal("15.55"), metal_code="XAG") is None

@@ -1,0 +1,16 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "typeCheckingMode": "standard",
+  "executionEnvironments": [
+    {
+      "root": "eign"
+    },
+    {
+      "root": "mímir",
+      "extraPaths": [
+        "."
+      ]
+    }
+  ]
+}

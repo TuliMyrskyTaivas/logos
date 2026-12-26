@@ -36,8 +36,9 @@ def main() -> None:
         yaml.safe_dump(schema, sort_keys=False, allow_unicode=True, width=100),
         encoding="utf-8",
     )
-    paths = schema["paths"]
-    print(f"wrote {OUTPUT} ({len(paths)} paths, OpenAPI {schema['openapi']})")
+    paths = schema.get("paths")
+    path_count = len(paths) if isinstance(paths, dict) else 0
+    print(f"wrote {OUTPUT} ({path_count} paths, OpenAPI {schema['openapi']})")
 
 
 if __name__ == "__main__":

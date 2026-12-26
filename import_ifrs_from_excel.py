@@ -107,10 +107,10 @@ def find_indicator(df : pd.DataFrame, patterns : list[str], year_columns : dict[
                         cell_value = df.iloc[pos, col_idx]
                         # Convert to numeric
                         try:
-                            numeric_value = pd.to_numeric(cell_value, errors='coerce')
-                            if not pd.isna(numeric_value):
+                            numeric_value = cast(float, pd.to_numeric(cell_value, errors='coerce'))
+                            if not bool(pd.isna(numeric_value)):
                                 # Import all values as positives
-                                data_dict[year] = abs(numeric_value)
+                                data_dict[year] = abs(float(numeric_value))
                         except:
                             pass
 
@@ -128,7 +128,7 @@ def load_excel_sheets(logger: logging.Logger, file_path : str) -> dict[str, pd.D
         sheets : dict[str, pd.DataFrame] = {}
         for sheet_name in excel_file.sheet_names:
             # Read the sheet without headers, as we will process them manually
-            df = excel_file.parse(sheet_name=sheet_name, header=None)
+            df = cast(pd.DataFrame, excel_file.parse(sheet_name=sheet_name, header=None))
             sheets[str(sheet_name)] = df
 
         return sheets
@@ -426,12 +426,22 @@ def calculate_ratios(logger: logging.Logger, data : dict[str, pd.Series | None])
         logger.warning(f"skipping M-Score calculation: missing components {missing_components}")
     else:
         results["m_score"] = ratios.m_score(
-            results['dsri'], results['gmi'], results['aqi'], results['sgi'],
-            results['depi'], results['sgai'], results['lvgi'], results['tata']
+            cast(pd.Series, results['dsri']),
+            cast(pd.Series, results['gmi']),
+            cast(pd.Series, results['aqi']),
+            cast(pd.Series, results['sgi']),
+            cast(pd.Series, results['depi']),
+            cast(pd.Series, results['sgai']),
+            cast(pd.Series, results['lvgi']),
+            cast(pd.Series, results['tata']),
         )
         results["m_score_rus"] = ratios.m_score_rus(
-            results['dsri'], results['gmi'], results['aqi'],
-            results['sgi'],  results['sgai'], results['lvgi']
+            cast(pd.Series, results['dsri']),
+            cast(pd.Series, results['gmi']),
+            cast(pd.Series, results['aqi']),
+            cast(pd.Series, results['sgi']),
+            cast(pd.Series, results['sgai']),
+            cast(pd.Series, results['lvgi']),
         )
 
     return results
@@ -446,16 +456,17 @@ def print_detailed_data(data : dict[str, pd.Series | None]):
             prev_value = None
 
             for year in years:
-                value = series[year]
-                if pd.isna(value):
+                raw_value = series[year]
+                if bool(pd.isna(raw_value)):
                     print(f"  {year}: N/A")
                     prev_value = None
                 else:
+                    value = float(cast(float, raw_value))
                     # Format the value with thousand separators and 2 decimal places
                     value_str = f"{value:,.2f}"
 
                     # Calculate year-over-year ratio and percentage change if previous value is available
-                    if prev_value is not None and not pd.isna(prev_value) and prev_value != 0:
+                    if prev_value is not None and not bool(pd.isna(prev_value)) and prev_value != 0:
                         yoy_ratio = value / prev_value
                         yoy_percent = (yoy_ratio - 1) * 100
                         print(f"  {year}: {value_str:>15} (YoY: {yoy_ratio:>6.2f}x, {yoy_percent:+6.1f}%)")
@@ -673,7 +684,7 @@ def _build_mimir_payload(
             year_values = {
                 str(ratio_name): float(cast(float, row[ratio_name]))
                 for ratio_name in ratios.columns
-                if not pd.isna(row[ratio_name])
+                if not bool(pd.isna(cast(float, row[ratio_name])))
             }
             if year_values:
                 ratios_payload[str(year_int)] = year_values

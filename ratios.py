@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import logging
+from typing import cast
 
 type IFRSData = dict[str, pd.Series | None]
 type Ratio = pd.Series | float | None
@@ -131,7 +132,7 @@ class Ratios:
         if not isinstance(asset_quality, pd.Series):
             raise TypeError("failed to calculate AQI: asset_quality has a wrong type")
 
-        return self.__safe_divide(asset_quality.shift(1), asset_quality)
+        return self.__safe_divide(cast(pd.Series, asset_quality.shift(1)), asset_quality)
 
     def gmi(self, data: IFRSData) -> Ratio:
         """GMI - Gross Margin Index"""
@@ -149,7 +150,7 @@ class Ratios:
         if not isinstance(gross_margin, pd.Series):
             raise TypeError("failed to calculate GMI: gross_margin has a wrong type")
 
-        return self.__safe_divide(gross_margin.shift(1), gross_margin)
+        return self.__safe_divide(cast(pd.Series, gross_margin.shift(1)), gross_margin)
 
     def sgai(self, data: IFRSData) -> Ratio:
         """SGAI - Sales, General and Administrative Expenses Index"""
@@ -181,8 +182,8 @@ class Ratios:
             self.logger.warning("not enough data for DEPI: missing fixed assets")
             return None
 
-        depreciation_ratio = self.__safe_divide(depreciation.shift(1), depreciation)
-        ppe_ratio = self.__safe_divide(fixed_assets, fixed_assets.shift(1))
+        depreciation_ratio = self.__safe_divide(cast(pd.Series, depreciation.shift(1)), depreciation)
+        ppe_ratio = self.__safe_divide(fixed_assets, cast(pd.Series, fixed_assets.shift(1)))
         if not isinstance(depreciation_ratio, pd.Series) or not isinstance(ppe_ratio, pd.Series):
             raise TypeError("failed to calculate DEPI: ratios have a wrong type")
 
@@ -213,7 +214,7 @@ class Ratios:
             self.logger.warning("not enough data for SGI: missing revenue")
             return None
 
-        return self.__safe_divide(revenue, revenue.shift(1))
+        return self.__safe_divide(revenue, cast(pd.Series, revenue.shift(1)))
 
     def rofa(self, data: IFRSData) -> Ratio:
         """ROFA - Return on Fixed Assets"""

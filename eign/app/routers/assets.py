@@ -20,6 +20,7 @@ from ..schemas import (
     AssetSortField,
     AssetUnit,
     AssetUpdate,
+    MetalForm,
     SortDirection,
 )
 
@@ -47,7 +48,7 @@ def to_api_asset(asset: AssetModel) -> Asset:
         ticker=asset.ticker,
         isin=asset.isin,
         metalCode=asset.metal_code,
-        metalForm=asset.metal_form,
+        metalForm=cast(MetalForm | None, asset.metal_form),
         coinWeight=float(asset.coin_weight) if asset.coin_weight is not None else None,
         currency=asset.currency,
         quantity=float(asset.quantity),
