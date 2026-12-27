@@ -8,6 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .holdings import CorporateActionRecord, load_corporate_actions
 from .models import IncomePlanFact as IncomeModel
 from .models import Trade as TradeModel
 from .valuation import (
@@ -102,19 +103,26 @@ class PositionReturnSummary:
 def cost_basis_from_trades(
     trades: Sequence[TradeRecord],
     incomes: Sequence[IncomeRecord] = (),
+    corporate_actions: Sequence[CorporateActionRecord] = (),
 ) -> CostBasis:
-    """Replay trades and income with weighted average accounting.
+    """Replay trades, income and corporate actions with weighted average accounting.
 
     A sale removes a proportional part of the cost and of the income
     accumulated while the units were held, and adds the net proceeds (price
-    minus fee). This keeps the realized return limited to income attributable
-    to the sold units instead of the whole position history.
+    minus fee). A split or consolidation changes the quantity without changing
+    the accumulated cost, so the average price per unit is adjusted instead.
+    This keeps the realized return limited to income attributable to the sold
+    units instead of the whole position history.
     """
-    events: list[tuple[date, int, int, TradeRecord | IncomeRecord]] = []
-    for index, trade in enumerate(trades):
-        events.append((trade.trade_date, 1, index, trade))
+    events: list[
+        tuple[date, int, int, TradeRecord | IncomeRecord | CorporateActionRecord]
+    ] = []
+    for index, action in enumerate(corporate_actions):
+        events.append((action.effective_date, 0, index, action))
     for index, income in enumerate(incomes):
-        events.append((income.income_date, 0, index, income))
+        events.append((income.income_date, 1, index, income))
+    for index, trade in enumerate(trades):
+        events.append((trade.trade_date, 2, index, trade))
     events.sort(key=lambda item: (item[0], item[1], item[2]))
 
     quantity = Decimal(0)
@@ -126,6 +134,9 @@ def cost_basis_from_trades(
     realized_income = Decimal(0)
 
     for _, _, _, event in events:
+        if isinstance(event, CorporateActionRecord):
+            quantity *= event.factor
+            continue
         if isinstance(event, IncomeRecord):
             if quantity > 0:
                 income_pool += event.amount
@@ -194,9 +205,11 @@ def load_position_returns(
         .where(
             TradeModel.owner_id == owner_id,
             TradeModel.asset_id.in_(asset_to_group.keys()),
+            TradeModel.affects_quantity.is_(True),
         )
         .order_by(TradeModel.asset_id, TradeModel.trade_date, TradeModel.id)
     ).scalars().all()
+    actions_by_asset = load_corporate_actions(session, asset_to_group.keys())
     for trade in trades:
         trades_by_asset.setdefault(trade.asset_id, []).append(
             TradeRecord(
@@ -268,7 +281,9 @@ def load_position_returns(
             asset_trades = trades_by_asset.get(asset.id, [])
             if asset_trades:
                 basis = cost_basis_from_trades(
-                    asset_trades, incomes_by_asset.get(asset.id, [])
+                    asset_trades,
+                    incomes_by_asset.get(asset.id, []),
+                    actions_by_asset.get(asset.id, []),
                 )
                 total_cost += basis.total_cost
                 sale_proceeds += basis.sale_proceeds

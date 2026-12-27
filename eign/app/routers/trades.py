@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
 from ..database import get_frontend_db
+from ..holdings import load_corporate_actions
 from ..models import Asset as AssetModel
 from ..models import Trade as TradeModel
 from ..models import User as UserModel
@@ -56,16 +57,38 @@ def recalculate_position(session: Session, asset: AssetModel) -> None:
     """
     trades = session.execute(
         select(TradeModel)
-        .where(TradeModel.asset_id == asset.id)
+        .where(
+            TradeModel.asset_id == asset.id,
+            TradeModel.affects_quantity.is_(True),
+        )
         .order_by(TradeModel.trade_date, TradeModel.id)
     ).scalars().all()
+    actions = load_corporate_actions(session, {asset.id}).get(asset.id, [])
 
     quantity = Decimal("0")
     cost = Decimal("0")
-    for trade in trades:
+    trade_index = 0
+    action_index = 0
+    while True:
+        trade = (
+            trades[trade_index] if trade_index < len(trades) else None
+        )
+        action = (
+            actions[action_index] if action_index < len(actions) else None
+        )
+        if action is not None and (
+            trade is None or action.effective_date <= trade.trade_date
+        ):
+            quantity *= action.factor
+            action_index += 1
+            continue
+        if trade is None:
+            break
+
         if trade.trade_type == "BUY":
             quantity += trade.quantity
             cost += trade.quantity * trade.price + trade.fee
+            trade_index += 1
             continue
 
         if trade.quantity > quantity:
@@ -80,6 +103,7 @@ def recalculate_position(session: Session, asset: AssetModel) -> None:
         quantity -= trade.quantity
         if quantity == 0:
             cost = Decimal("0")
+        trade_index += 1
 
     asset.quantity = quantity
     asset.avg_purchase_price = cost / quantity if quantity > 0 else None

@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.holdings import CorporateActionRecord
 from app.returns import IncomeRecord, PositionReturn, TradeRecord, cost_basis_from_trades
 
 JAN = date(2025, 1, 1)
@@ -45,6 +46,24 @@ def test_income_attributed_only_to_units_held_when_paid() -> None:
 
     assert basis.realized_income == Decimal(25)
     assert basis.remaining_income == Decimal(175)
+
+
+def test_split_adjusts_quantity_without_changing_cost_basis() -> None:
+    trades = [
+        TradeRecord(JAN, "BUY", Decimal(10), Decimal(100), Decimal(0)),
+        TradeRecord(MAR, "SELL", Decimal(20), Decimal(20), Decimal(0)),
+    ]
+    actions = [
+        CorporateActionRecord(FEB, Decimal(1), Decimal(8)),
+    ]
+
+    basis = cost_basis_from_trades(trades, corporate_actions=actions)
+
+    # 10 old shares become 80 after the 8:1 split; cost stays 1000, so selling
+    # 20 post-split shares removes 20/80 * 1000 = 250 of cost.
+    assert basis.total_cost == Decimal(1000)
+    assert basis.sold_cost == Decimal(250)
+    assert basis.sale_proceeds == Decimal(400)
 
 
 def test_income_received_after_a_full_sale_is_realized() -> None:

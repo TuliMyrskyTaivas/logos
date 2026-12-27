@@ -114,7 +114,10 @@ def load_bullion_holdings(
 
     trades = session.execute(
         select(TradeModel)
-        .where(TradeModel.asset_id.in_(bullion_ids))
+        .where(
+            TradeModel.asset_id.in_(bullion_ids),
+            TradeModel.affects_quantity.is_(True),
+        )
         .order_by(TradeModel.asset_id, TradeModel.trade_date, TradeModel.id)
     ).scalars().all()
 

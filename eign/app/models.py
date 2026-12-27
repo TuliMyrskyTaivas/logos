@@ -154,6 +154,43 @@ class Asset(Base):
     trades: Mapped[list[Trade]] = relationship(back_populates="asset", passive_deletes=True)
 
 
+class CorporateAction(Base):
+    """A corporate action (split/consolidation) that changes asset quantity."""
+
+    __tablename__ = "corporate_actions"
+    __table_args__ = (
+        CheckConstraint(
+            "action_type IN ('SPLIT', 'CONSOLIDATION', 'CONVERSION')",
+            name="ck_corporate_actions_type",
+        ),
+        CheckConstraint(
+            "ratio_from > 0 AND ratio_to > 0",
+            name="ck_corporate_actions_ratio",
+        ),
+        UniqueConstraint(
+            "asset_id",
+            "effective_date",
+            "action_type",
+            name="uq_corporate_actions_asset_date_type",
+        ),
+        Index("ix_corporate_actions_asset_date", "asset_id", "effective_date"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int] = mapped_column(
+        ForeignKey(f"{SCHEMA}.assets.id", ondelete="CASCADE"), nullable=False
+    )
+    action_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    effective_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ratio_from: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    ratio_to: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Trade(Base):
     """A registered buy or sell transaction."""
 
@@ -163,6 +200,11 @@ class Trade(Base):
         CheckConstraint("quantity > 0", name="ck_trades_quantity"),
         CheckConstraint("price >= 0", name="ck_trades_price"),
         CheckConstraint("fee >= 0", name="ck_trades_fee"),
+        CheckConstraint(
+            "trade_role IN ('TRADE', 'OPENING_BALANCE', 'REDEMPTION', "
+            "'TRANSFER', 'CONVERSION', 'SPLIT_CREDIT', 'TAX_REBALANCE')",
+            name="ck_trades_trade_role",
+        ),
         Index("ix_trades_owner_date", "owner_id", "trade_date"),
         Index("ix_trades_asset", "asset_id"),
         {"schema": SCHEMA},
@@ -182,6 +224,28 @@ class Trade(Base):
     fee: Mapped[Decimal] = mapped_column(MONEY, nullable=False, server_default=text("0"))
     currency: Mapped[str] = mapped_column(
         CHAR(3), nullable=False, server_default=text("'RUB'")
+    )
+    trade_role: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="TRADE",
+        server_default=text("'TRADE'"),
+    )
+    affects_quantity: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+    affects_cash_flow: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+    corporate_action_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{SCHEMA}.corporate_actions.id", ondelete="SET NULL"),
+        nullable=True,
     )
     note: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

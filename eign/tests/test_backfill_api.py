@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Price, User, Valuation, ValuationItem
+from app.models import CorporateAction, Price, Trade, User, Valuation, ValuationItem
 
 
 class BackfillFetcher:
@@ -333,6 +333,73 @@ def test_backfill_converts_foreign_prices_with_historical_cbr_rates(
     assert rate.instrument_type == "currency"
     assert rate.price_date == date(2022, 1, 31)
     assert rate.price == Decimal("77.773")
+
+
+def test_backfill_applies_split_and_skips_split_credit(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    db_session: Session,
+    monkeypatch: Any,
+) -> None:
+    isin = "RU000A0HL5M1"
+    asset = asset_factory(name="NOVABEV", isin=isin)
+    _add_trade(
+        client, admin, asset["id"], trade_type="BUY", trade_date="2022-01-10",
+        quantity=10, price=1000,
+    )
+    client.get("/auth/me", headers=admin)
+    user = db_session.execute(select(User).where(User.login == "alice")).scalar_one()
+    action = CorporateAction(
+        asset_id=asset["id"],
+        action_type="SPLIT",
+        effective_date=date(2022, 2, 15),
+        ratio_from=Decimal(1),
+        ratio_to=Decimal(8),
+    )
+    db_session.add(action)
+    db_session.flush()
+    db_session.add(
+        Trade(
+            owner_id=user.id,
+            asset_id=asset["id"],
+            trade_type="BUY",
+            trade_date=date(2022, 3, 1),
+            quantity=Decimal(70),
+            price=Decimal(10),
+            fee=Decimal(0),
+            currency="RUB",
+            trade_role="SPLIT_CREDIT",
+            affects_quantity=False,
+            affects_cash_flow=False,
+            corporate_action_id=action.id,
+            note="split credit",
+        )
+    )
+    db_session.flush()
+
+    fetcher = BackfillFetcher(
+        isin=isin,
+        secid="NOVABEV",
+        history=[
+            {"date": "2022-01-31", "close": 1000},
+            {"date": "2022-02-28", "close": 125},
+        ],
+    )
+    monkeypatch.setattr("app.backfill.make_fetcher", lambda timeout: fetcher)
+
+    response = client.post(
+        "/valuations/backfill",
+        headers=admin,
+        json={
+            "dateFrom": "2022-01-01",
+            "dateTo": "2022-02-28",
+            "positions": [{"assetId": asset["id"], "closingQuantity": 80}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["totalValue"] for item in body["snapshots"]] == [10000.0, 10000.0]
 
 
 def test_backfill_validates_the_position_owner(

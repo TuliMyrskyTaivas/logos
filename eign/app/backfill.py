@@ -10,6 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from .config import Settings
+from .holdings import (
+    CorporateActionRecord,
+    TradeEvent,
+    load_corporate_actions,
+    quantity_on,
+)
 from .marketdata import cbr, moex
 from .marketdata.base import TextFetcher
 from .marketdata.http import make_fetcher
@@ -129,23 +135,15 @@ def _iter_months(start: date, end: date) -> list[date]:
     return months
 
 
-def _quantity_on(events: Sequence[tuple[date, Decimal]], day: date) -> Decimal:
-    total = Decimal(0)
-    for trade_date, delta in events:
-        if trade_date > day:
-            break
-        total += delta
-    return total
-
-
-def _first_trade_date(events: Sequence[tuple[date, Decimal]]) -> date | None:
-    return events[0][0] if events else None
+def _first_trade_date(events: Sequence[TradeEvent]) -> date | None:
+    return events[0].trade_date if events else None
 
 
 def _position_months(
     *,
     asset: AssetModel,
-    events: Sequence[tuple[date, Decimal]],
+    events: Sequence[TradeEvent],
+    actions: Sequence[CorporateActionRecord],
     closing_quantity: Decimal,
     date_from: date,
     date_to: date,
@@ -167,7 +165,7 @@ def _position_months(
     else:
         end_month = None
         for month in _iter_months(start_month, last_month):
-            if _quantity_on(events, _month_end(month)) > 0:
+            if quantity_on(events, actions, _month_end(month)) > 0:
                 end_month = month
         if end_month is None:
             return []
@@ -277,15 +275,19 @@ def backfill_valuations(
 
     trade_rows = session.execute(
         select(TradeModel)
-        .where(TradeModel.owner_id == owner_id)
+        .where(
+            TradeModel.owner_id == owner_id,
+            TradeModel.affects_quantity.is_(True),
+        )
         .order_by(TradeModel.asset_id, TradeModel.trade_date, TradeModel.id)
     ).scalars().all()
-    events_by_asset: dict[int, list[tuple[date, Decimal]]] = {}
+    events_by_asset: dict[int, list[TradeEvent]] = {}
     for trade in trade_rows:
         delta = trade.quantity if trade.trade_type == "BUY" else -trade.quantity
         events_by_asset.setdefault(trade.asset_id, []).append(
-            (trade.trade_date, delta)
+            TradeEvent(trade_date=trade.trade_date, delta=delta)
         )
+    actions_by_asset = load_corporate_actions(session, assets_by_id.keys())
 
     report_months: set[date] = set()
     for position in positions:
@@ -299,6 +301,7 @@ def backfill_valuations(
         months = _position_months(
             asset=asset,
             events=events_by_asset.get(asset.id, []),
+            actions=actions_by_asset.get(asset.id, []),
             closing_quantity=position.closing_quantity,
             date_from=date_from,
             date_to=date_to,
@@ -376,7 +379,8 @@ def backfill_valuations(
 
     for asset in assets:
         events = events_by_asset.get(asset.id, [])
-        held = any(_quantity_on(events, day) > 0 for day in grid_day_list)
+        actions = actions_by_asset.get(asset.id, [])
+        held = any(quantity_on(events, actions, day) > 0 for day in grid_day_list)
         if not held:
             continue
 
@@ -518,7 +522,8 @@ def backfill_valuations(
         for history_item in histories:
             asset = history_item.asset
             events = events_by_asset.get(asset.id, [])
-            quantity = _quantity_on(events, snapshot_day)
+            actions = actions_by_asset.get(asset.id, [])
+            quantity = quantity_on(events, actions, snapshot_day)
             if quantity <= 0:
                 continue
             quote = _latest_quote(history_item.quotes, snapshot_day)

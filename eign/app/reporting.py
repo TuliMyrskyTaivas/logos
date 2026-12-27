@@ -61,7 +61,11 @@ def load_flows(session: Session, owner_id: int, end_date: date) -> list[tuple[da
     """
     trades = session.execute(
         select(TradeModel)
-        .where(TradeModel.owner_id == owner_id, TradeModel.trade_date <= end_date)
+        .where(
+            TradeModel.owner_id == owner_id,
+            TradeModel.trade_date <= end_date,
+            TradeModel.affects_cash_flow.is_(True),
+        )
         .order_by(TradeModel.trade_date, TradeModel.id)
     ).scalars().all()
 
