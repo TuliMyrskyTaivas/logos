@@ -172,6 +172,162 @@ def test_cbr_rates_are_normalised_per_unit() -> None:
     assert rates.rates["KZT"] == Decimal("0.16")
 
 
+def test_cbr_rates_can_be_requested_for_a_historical_date() -> None:
+    xml = """<?xml version="1.0" encoding="windows-1251"?>
+    <ValCurs Date="31.01.2022" name="Foreign Currency Market">
+      <Valute ID="R01235">
+        <NumCode>840</NumCode>
+        <CharCode>USD</CharCode>
+        <Nominal>1</Nominal>
+        <Name>Доллар США</Name>
+        <Value>77,7730</Value>
+      </Valute>
+    </ValCurs>"""
+    fetcher = FakeFetcher({"date_req=31/01/2022": xml})
+
+    rates = cbr.fetch_rates(fetcher=fetcher, as_of=date(2022, 1, 31))
+    assert rates is not None
+    assert rates.date == date(2022, 1, 31)
+    assert rates.rates["USD"] == Decimal("77.773")
+
+
+def test_moex_history_returns_daily_closes_and_converts_bonds() -> None:
+    fetcher = FakeFetcher(
+        {
+            "iss/securities.json?q=RU000A1038V6": {
+                "securities": _table(
+                    ["secid", "isin", "is_traded"],
+                    [["SU26238RMFS4", "RU000A1038V6", 1]],
+                )
+            },
+            "/iss/securities/SU26238RMFS4.json": {
+                "boards": _table(
+                    ["secid", "boardid", "market", "engine", "is_traded", "is_primary", "currencyid", "unit"],
+                    [["SU26238RMFS4", "TQOB", "bonds", "stock", 1, 1, "RUB", "%"]],
+                ),
+                "description": _table(
+                    ["name", "title", "value"], [["FACEVALUE", "Номинал", 1000]]
+                ),
+            },
+            "only=history": {
+                "history": _table(
+                    ["TRADEDATE", "CLOSE", "LEGALCLOSEPRICE"],
+                    [
+                        ["2022-01-28", 50.633, 50.636],
+                        ["2022-01-31", 0, 51.0],
+                    ],
+                )
+            },
+        }
+    )
+
+    quotes = moex.fetch_history(
+        "RU000A1038V6",
+        fetcher=fetcher,
+        date_from=date(2022, 1, 1),
+        date_to=date(2022, 1, 31),
+        require_exact=True,
+    )
+    assert [quote.date for quote in quotes] == [
+        date(2022, 1, 28),
+        date(2022, 1, 31),
+    ]
+    assert quotes[0].price == Decimal("506.33000000")
+    assert quotes[1].price == Decimal("510.00000000")
+    assert quotes[0].currency == "RUB"
+
+
+def test_moex_history_follows_the_cursor_pagination() -> None:
+    calls: list[str] = []
+
+    class PaginatedFetcher:
+        def __call__(self, url: str) -> str:
+            calls.append(url)
+            if "iss/securities.json?q=SBER" in url:
+                return json.dumps(
+                    {
+                        "securities": _table(
+                            ["secid", "isin", "is_traded"],
+                            [["SBER", "RU0009029540", 1]],
+                        )
+                    }
+                )
+            if "/iss/securities/SBER.json" in url:
+                return json.dumps(
+                    {
+                        "boards": _table(
+                            [
+                                "secid",
+                                "boardid",
+                                "market",
+                                "engine",
+                                "is_traded",
+                                "is_primary",
+                                "currencyid",
+                                "unit",
+                            ],
+                            [["SBER", "TQBR", "shares", "stock", 1, 1, "RUB", "M"]],
+                        ),
+                        "description": _table(["name", "title", "value"], []),
+                    }
+                )
+            if "only=history" in url:
+                page = "&start=2" in url
+                rows = (
+                    [["2022-01-31", 260]]
+                    if page
+                    else [["2022-01-14", 250], ["2022-01-17", 255]]
+                )
+                return json.dumps(
+                    {
+                        "history": _table(
+                            ["TRADEDATE", "CLOSE", "LEGALCLOSEPRICE"], rows
+                        ),
+                        "history.cursor": _table(
+                            ["INDEX", "TOTAL", "PAGESIZE"], [[2 if page else 0, 3, 2]]
+                        ),
+                    }
+                )
+            raise AssertionError(f"unexpected URL: {url}")
+
+    quotes = moex.fetch_history(
+        "SBER",
+        fetcher=PaginatedFetcher(),
+        date_from=date(2022, 1, 1),
+        date_to=date(2022, 1, 31),
+    )
+    assert [quote.date for quote in quotes] == [
+        date(2022, 1, 14),
+        date(2022, 1, 17),
+        date(2022, 1, 31),
+    ]
+    assert any("history.cursor" in url for url in calls)
+    assert any("start=2" in url for url in calls)
+
+
+def test_moex_history_requires_an_exact_isin_match() -> None:
+    fetcher = FakeFetcher(
+        {
+            "iss/securities.json?q=RU0000000000": {
+                "securities": _table(
+                    ["secid", "isin", "is_traded"],
+                    [["OTHER", "RU9999999999", 1]],
+                )
+            }
+        }
+    )
+    assert (
+        moex.fetch_history(
+            "RU0000000000",
+            fetcher=fetcher,
+            date_from=date(2022, 1, 1),
+            date_to=date(2022, 1, 31),
+            require_exact=True,
+        )
+        == []
+    )
+
+
 def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
 

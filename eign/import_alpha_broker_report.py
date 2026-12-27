@@ -207,7 +207,14 @@ class EignClient:
         self.login = login
         self.timeout = timeout
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         headers = {
             "Accept": "application/json",
@@ -220,7 +227,9 @@ class EignClient:
             f"{self.base_url}{path}", data=data, headers=headers, method=method
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(
+                request, timeout=timeout if timeout is not None else self.timeout
+            ) as response:
                 payload = response.read().decode("utf-8")
                 return json.loads(payload) if payload else None
         except urllib.error.HTTPError as exc:
@@ -249,6 +258,25 @@ class EignClient:
 
     def create_income(self, payload: dict[str, Any]) -> dict[str, Any]:
         return dict(self._request("POST", "/income", payload))
+
+    def backfill_valuations(
+        self,
+        date_from: date,
+        date_to: date,
+        positions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return dict(
+            self._request(
+                "POST",
+                "/valuations/backfill",
+                {
+                    "dateFrom": date_from.isoformat(),
+                    "dateTo": date_to.isoformat(),
+                    "positions": positions,
+                },
+                timeout=300.0,
+            )
+        )
 
 
 def _decode_error_detail(payload: str) -> str:
@@ -1070,15 +1098,23 @@ def reconcile_positions(
 
 def parse_report(
     path: Path,
-) -> tuple[list[ReportTrade], list[ReportIncome], int, list[str]]:
-    """Parse the workbook and return trades, incomes, skipped promos and mismatches."""
+) -> tuple[
+    list[ReportTrade],
+    list[ReportIncome],
+    int,
+    list[str],
+    date,
+    date,
+    dict[str, Decimal],
+]:
+    """Parse the workbook and return trades, incomes, period and closing balances."""
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore", message="Workbook contains no default style", category=UserWarning
         )
         workbook = openpyxl.load_workbook(path, data_only=True)
     try:
-        period_start, _ = _parse_period(workbook)
+        period_start, period_end = _parse_period(workbook)
         instruments = _parse_positions(workbook)
         completed_trades = _parse_trades(workbook, instruments)
         incomes, skipped_promo = _parse_incomes(workbook, instruments)
@@ -1109,7 +1145,19 @@ def parse_report(
     if not trades:
         raise ValueError("no trades found in the report")
     mismatches = reconcile_positions(instruments, trades)
-    return trades, incomes, skipped_promo, mismatches
+    closing_quantities = {
+        key: instrument.closing_quantity
+        for key, instrument in instruments.items()
+    }
+    return (
+        trades,
+        incomes,
+        skipped_promo,
+        mismatches,
+        period_start,
+        period_end,
+        closing_quantities,
+    )
 
 
 def _income_group_key(income: ReportIncome) -> tuple[str | None, date, str]:
@@ -1334,7 +1382,15 @@ def _trade_payload(trade: ReportTrade, asset_id: int) -> dict[str, Any]:
 
 
 def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
-    trades, raw_incomes, skipped_promo, mismatches = parse_report(input_path)
+    (
+        trades,
+        raw_incomes,
+        skipped_promo,
+        mismatches,
+        period_start,
+        period_end,
+        closing_quantities,
+    ) = parse_report(input_path)
     income_groups = _aggregate_incomes(raw_incomes)
     specs = build_asset_specs(trades)
 
@@ -1558,6 +1614,25 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         )
         return 0
 
+    backfill: dict[str, Any] | None = None
+    backfill_failed = False
+    positions_payload = [
+        {
+            "assetId": int(asset_id_by_key[key]),
+            "closingQuantity": _to_money(closing),
+        }
+        for key, closing in closing_quantities.items()
+        if key in asset_id_by_key
+    ]
+    if positions_payload:
+        try:
+            backfill = client.backfill_valuations(
+                period_start, period_end, positions_payload
+            )
+        except (EignApiError, RuntimeError) as exc:
+            backfill_failed = True
+            print(f"Valuation backfill failed: {exc}")
+
     print(f"Created assets: {created_assets}; existing assets reused: {reused_assets}")
     print(
         f"Imported trades: {imported}; already present: {already_present}; "
@@ -1569,6 +1644,22 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         f"already present: {already_present_incomes}; "
         f"portfolio fallback: {portfolio_incomes}"
     )
+    if backfill is not None:
+        print(
+            f"Valuation backfill: snapshots={len(backfill.get('snapshots', []))} "
+            f"(created={backfill.get('created', 0)}, "
+            f"updated={backfill.get('updated', 0)}, "
+            f"replaced={backfill.get('replaced', 0)}); "
+            f"prices={backfill.get('pricesStored', 0)}; "
+            f"rates={backfill.get('ratesStored', 0)}; "
+            f"skipped assets={len(backfill.get('skippedAssets', []))}; "
+            f"skipped months={len(backfill.get('skippedMonths', []))}"
+        )
+        for item in backfill.get("skippedAssets", []):
+            print(
+                f"  backfill skipped asset: {item.get('name')} "
+                f"{item.get('isin') or ''} ({item.get('reason')})"
+            )
     if skipped_conflicts:
         print("Skipped trades (sell exceeds the held quantity):")
         for trade, detail in skipped_conflicts:
@@ -1577,7 +1668,7 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
                 f"{trade.trade_type} {_format_decimal(trade.quantity)} "
                 f"{_instrument_label(trade.instrument)}: {detail}"
             )
-    return 0
+    return 1 if backfill_failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

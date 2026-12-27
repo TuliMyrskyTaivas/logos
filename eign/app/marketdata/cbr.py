@@ -37,9 +37,24 @@ def _parse_decimal(value: str | None) -> Decimal | None:
         return None
 
 
-def fetch_rates(*, fetcher: TextFetcher = fetch_text, base_url: str = DEFAULT_URL) -> CbrRates | None:
-    """Fetch the official CBR daily rates and normalise them per unit."""
-    payload = fetcher(base_url)
+def fetch_rates(
+    *,
+    fetcher: TextFetcher = fetch_text,
+    base_url: str = DEFAULT_URL,
+    as_of: date | None = None,
+) -> CbrRates | None:
+    """Fetch the official CBR daily rates and normalise them per unit.
+
+    When `as_of` is given, the CBR endpoint is queried for that date. The
+    returned `CbrRates.date` is the effective publication date from the XML
+    (CBR keeps the previous business day's rates for weekends and holidays).
+    """
+    url = base_url
+    if as_of is not None:
+        separator = "&" if "?" in base_url else "?"
+        date_request = f"{as_of.day:02d}/{as_of.month:02d}/{as_of.year:04d}"
+        url = f"{base_url}{separator}date_req={date_request}"
+    payload = fetcher(url)
     root = ElementTree.fromstring(payload)
     rate_date = _parse_date(root.attrib.get("Date")) or date.today()
 

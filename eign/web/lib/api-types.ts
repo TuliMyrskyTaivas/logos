@@ -410,6 +410,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/valuations/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Backfill monthly valuations from MOEX history
+         * @description Build historical monthly snapshots for the imported report period.
+         *
+         *     The task uses the `eign_backend` role because the API role can only read
+         *     `valuations`. All portfolio assets with an ISIN are valued with their
+         *     historical trade quantities and MOEX closing prices on the last MOEX
+         *     trading day of each month; assets without ISIN or MOEX history are
+         *     excluded and reported in `skippedAssets`.
+         */
+        post: operations["backfill_valuation_history_valuations_backfill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/valuations": {
         parameters: {
             query?: never;
@@ -852,6 +878,76 @@ export interface components {
             currentPrice?: number | null;
             /** Custodian */
             custodian?: string | null;
+        };
+        /**
+         * BackfillSkippedAsset
+         * @description An asset excluded from historical valuation.
+         */
+        BackfillSkippedAsset: {
+            /**
+             * Assetid
+             * @description Position identifier.
+             */
+            assetId: number;
+            /**
+             * Name
+             * @description Position name.
+             */
+            name: string;
+            /**
+             * Isin
+             * @description ISIN, if present.
+             */
+            isin?: string | null;
+            /**
+             * Reason
+             * @description Why the asset was excluded.
+             */
+            reason: string;
+        };
+        /**
+         * BackfillSkippedMonth
+         * @description A month for which no historical snapshot was stored.
+         */
+        BackfillSkippedMonth: {
+            /**
+             * Month
+             * Format: date
+             * @description Month (first day).
+             */
+            month: string;
+            /**
+             * Reason
+             * @description Why the month was skipped.
+             */
+            reason: string;
+        };
+        /**
+         * BackfillSnapshot
+         * @description A stored historical snapshot.
+         */
+        BackfillSnapshot: {
+            /**
+             * Valuationdate
+             * Format: date
+             * @description Last MOEX trading day of the month.
+             */
+            valuationDate: string;
+            /**
+             * Totalvalue
+             * @description Portfolio value in the base currency.
+             */
+            totalValue: number;
+            /**
+             * Pricedassets
+             * @description Assets included in the valuation.
+             */
+            pricedAssets: number;
+            /**
+             * Unpricedassets
+             * @description Held assets that could not be valued.
+             */
+            unpricedAssets: number;
         };
         /**
          * Goal
@@ -2272,6 +2368,108 @@ export interface components {
             createdAt: string;
         };
         /**
+         * ValuationBackfillPosition
+         * @description A report position whose historical months should be backfilled.
+         */
+        ValuationBackfillPosition: {
+            /**
+             * Assetid
+             * @description Portfolio position identifier.
+             */
+            assetId: number;
+            /**
+             * Closingquantity
+             * @description Closing quantity from the broker report; 0 means sold out.
+             */
+            closingQuantity: number;
+        };
+        /**
+         * ValuationBackfillRequest
+         * @description Request to build historical monthly snapshots from MOEX data.
+         */
+        ValuationBackfillRequest: {
+            /**
+             * Datefrom
+             * Format: date
+             * @description First day of the broker report period.
+             */
+            dateFrom: string;
+            /**
+             * Dateto
+             * Format: date
+             * @description Last day of the broker report period.
+             */
+            dateTo: string;
+            /**
+             * Positions
+             * @description Positions present in the broker report.
+             */
+            positions: components["schemas"]["ValuationBackfillPosition"][];
+        };
+        /**
+         * ValuationBackfillResult
+         * @description Result of the valuation backfill task.
+         */
+        ValuationBackfillResult: {
+            /**
+             * Basecurrency
+             * @description Base currency of the portfolio.
+             */
+            baseCurrency: string;
+            /**
+             * Datefrom
+             * Format: date
+             * @description First day of the report period.
+             */
+            dateFrom: string;
+            /**
+             * Dateto
+             * Format: date
+             * @description Last day of the report period.
+             */
+            dateTo: string;
+            /**
+             * Snapshots
+             * @description Stored snapshots.
+             */
+            snapshots: components["schemas"]["BackfillSnapshot"][];
+            /**
+             * Created
+             * @description Snapshots created.
+             */
+            created: number;
+            /**
+             * Updated
+             * @description Snapshots updated in place.
+             */
+            updated: number;
+            /**
+             * Replaced
+             * @description Other same-month snapshots replaced.
+             */
+            replaced: number;
+            /**
+             * Pricesstored
+             * @description MOEX prices inserted or updated.
+             */
+            pricesStored: number;
+            /**
+             * Ratesstored
+             * @description CBR rates inserted or updated.
+             */
+            ratesStored: number;
+            /**
+             * Skippedassets
+             * @description Assets excluded from the historical valuation.
+             */
+            skippedAssets: components["schemas"]["BackfillSkippedAsset"][];
+            /**
+             * Skippedmonths
+             * @description Months without a stored snapshot.
+             */
+            skippedMonths: components["schemas"]["BackfillSkippedMonth"][];
+        };
+        /**
          * ValuationItem
          * @description Value of one asset class inside a stored snapshot.
          */
@@ -3167,6 +3365,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Performance"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    backfill_valuation_history_valuations_backfill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValuationBackfillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValuationBackfillResult"];
                 };
             };
             /** @description Validation Error */

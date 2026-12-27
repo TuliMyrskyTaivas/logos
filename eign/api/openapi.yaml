@@ -973,6 +973,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /valuations/backfill:
+    post:
+      tags:
+      - valuations
+      summary: Backfill monthly valuations from MOEX history
+      description: 'Build historical monthly snapshots for the imported report period.
+
+
+        The task uses the `eign_backend` role because the API role can only read
+
+        `valuations`. All portfolio assets with an ISIN are valued with their
+
+        historical trade quantities and MOEX closing prices on the last MOEX
+
+        trading day of each month; assets without ISIN or MOEX history are
+
+        excluded and reported in `skippedAssets`.'
+      operationId: backfill_valuation_history_valuations_backfill_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValuationBackfillRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValuationBackfillResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /valuations:
     get:
       tags:
@@ -1702,6 +1739,77 @@ components:
       type: object
       title: AssetUpdate
       description: Payload for partially updating a position.
+    BackfillSkippedAsset:
+      properties:
+        assetId:
+          type: integer
+          title: Assetid
+          description: Position identifier.
+        name:
+          type: string
+          title: Name
+          description: Position name.
+        isin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Isin
+          description: ISIN, if present.
+        reason:
+          type: string
+          title: Reason
+          description: Why the asset was excluded.
+      type: object
+      required:
+      - assetId
+      - name
+      - reason
+      title: BackfillSkippedAsset
+      description: An asset excluded from historical valuation.
+    BackfillSkippedMonth:
+      properties:
+        month:
+          type: string
+          format: date
+          title: Month
+          description: Month (first day).
+        reason:
+          type: string
+          title: Reason
+          description: Why the month was skipped.
+      type: object
+      required:
+      - month
+      - reason
+      title: BackfillSkippedMonth
+      description: A month for which no historical snapshot was stored.
+    BackfillSnapshot:
+      properties:
+        valuationDate:
+          type: string
+          format: date
+          title: Valuationdate
+          description: Last MOEX trading day of the month.
+        totalValue:
+          type: number
+          title: Totalvalue
+          description: Portfolio value in the base currency.
+        pricedAssets:
+          type: integer
+          title: Pricedassets
+          description: Assets included in the valuation.
+        unpricedAssets:
+          type: integer
+          title: Unpricedassets
+          description: Held assets that could not be valued.
+      type: object
+      required:
+      - valuationDate
+      - totalValue
+      - pricedAssets
+      - unpricedAssets
+      title: BackfillSnapshot
+      description: A stored historical snapshot.
     Goal:
       properties:
         id:
@@ -3443,6 +3551,118 @@ components:
       - createdAt
       title: Valuation
       description: A stored portfolio valuation snapshot.
+    ValuationBackfillPosition:
+      properties:
+        assetId:
+          type: integer
+          title: Assetid
+          description: Portfolio position identifier.
+        closingQuantity:
+          type: number
+          minimum: 0.0
+          title: Closingquantity
+          description: Closing quantity from the broker report; 0 means sold out.
+      type: object
+      required:
+      - assetId
+      - closingQuantity
+      title: ValuationBackfillPosition
+      description: A report position whose historical months should be backfilled.
+    ValuationBackfillRequest:
+      properties:
+        dateFrom:
+          type: string
+          format: date
+          title: Datefrom
+          description: First day of the broker report period.
+        dateTo:
+          type: string
+          format: date
+          title: Dateto
+          description: Last day of the broker report period.
+        positions:
+          items:
+            $ref: '#/components/schemas/ValuationBackfillPosition'
+          type: array
+          minItems: 1
+          title: Positions
+          description: Positions present in the broker report.
+      type: object
+      required:
+      - dateFrom
+      - dateTo
+      - positions
+      title: ValuationBackfillRequest
+      description: Request to build historical monthly snapshots from MOEX data.
+    ValuationBackfillResult:
+      properties:
+        baseCurrency:
+          type: string
+          title: Basecurrency
+          description: Base currency of the portfolio.
+        dateFrom:
+          type: string
+          format: date
+          title: Datefrom
+          description: First day of the report period.
+        dateTo:
+          type: string
+          format: date
+          title: Dateto
+          description: Last day of the report period.
+        snapshots:
+          items:
+            $ref: '#/components/schemas/BackfillSnapshot'
+          type: array
+          title: Snapshots
+          description: Stored snapshots.
+        created:
+          type: integer
+          title: Created
+          description: Snapshots created.
+        updated:
+          type: integer
+          title: Updated
+          description: Snapshots updated in place.
+        replaced:
+          type: integer
+          title: Replaced
+          description: Other same-month snapshots replaced.
+        pricesStored:
+          type: integer
+          title: Pricesstored
+          description: MOEX prices inserted or updated.
+        ratesStored:
+          type: integer
+          title: Ratesstored
+          description: CBR rates inserted or updated.
+        skippedAssets:
+          items:
+            $ref: '#/components/schemas/BackfillSkippedAsset'
+          type: array
+          title: Skippedassets
+          description: Assets excluded from the historical valuation.
+        skippedMonths:
+          items:
+            $ref: '#/components/schemas/BackfillSkippedMonth'
+          type: array
+          title: Skippedmonths
+          description: Months without a stored snapshot.
+      type: object
+      required:
+      - baseCurrency
+      - dateFrom
+      - dateTo
+      - snapshots
+      - created
+      - updated
+      - replaced
+      - pricesStored
+      - ratesStored
+      - skippedAssets
+      - skippedMonths
+      title: ValuationBackfillResult
+      description: Result of the valuation backfill task.
     ValuationItem:
       properties:
         assetClassId:

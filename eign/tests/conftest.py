@@ -137,18 +137,34 @@ def client(
     session_factory: sessionmaker[Session],
 ) -> Generator[TestClient, None, None]:
     """FastAPI TestClient whose database access is redirected to the test transaction."""
-    from app.database import get_frontend_db
+    from app.database import get_backend_db, get_frontend_db
     from app.main import create_app
 
+    class _SharedSession:
+        def __init__(self) -> None:
+            self.session: Session | None = None
+            self.users = 0
+
+    shared = _SharedSession()
+
     def override_get_db() -> Generator[Session, None, None]:
-        session = session_factory()
+        # Both API layers share one session per test request so their nested
+        # savepoints do not roll each other back on the single test connection.
+        if shared.session is None:
+            shared.session = session_factory()
+        shared.users += 1
+        session = shared.session
         try:
             yield session
         finally:
-            session.close()
+            shared.users -= 1
+            if shared.users == 0:
+                session.close()
+                shared.session = None
 
     app = create_app()
     app.dependency_overrides[get_frontend_db] = override_get_db
+    app.dependency_overrides[get_backend_db] = override_get_db
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

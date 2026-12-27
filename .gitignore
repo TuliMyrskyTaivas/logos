@@ -209,3 +209,6 @@ data/
 
 # Executables
 *.exe
+
+# Excel files
+*.xlsx

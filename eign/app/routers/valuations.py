@@ -1,18 +1,36 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
-from ..database import get_frontend_db
+from ..backfill import (
+    BackfillNotFoundError,
+    BackfillPosition,
+    BackfillSummary,
+    BackfillUpstreamError,
+    BackfillValidationError,
+    backfill_valuations,
+)
+from ..config import Settings, get_settings
+from ..database import get_backend_db, get_frontend_db
 from ..models import AssetClass as AssetClassModel
 from ..models import User as UserModel
 from ..models import Valuation as ValuationModel
 from ..models import ValuationItem as ValuationItemModel
-from ..schemas import Valuation, ValuationItem
+from ..schemas import (
+    BackfillSkippedAsset,
+    BackfillSkippedMonth,
+    BackfillSnapshot,
+    Valuation,
+    ValuationBackfillRequest,
+    ValuationBackfillResult,
+    ValuationItem,
+)
 
 router = APIRouter(prefix="/valuations", tags=["valuations"])
 
@@ -56,6 +74,93 @@ def _to_api(snapshot: ValuationModel, items: list[ValuationItem]) -> Valuation:
         items=items,
         createdAt=snapshot.created_at,
     )
+
+
+def _to_backfill_result(result: BackfillSummary) -> ValuationBackfillResult:
+    return ValuationBackfillResult(
+        baseCurrency=result.base_currency,
+        dateFrom=result.date_from,
+        dateTo=result.date_to,
+        snapshots=[
+            BackfillSnapshot(
+                valuationDate=item.valuation_date,
+                totalValue=float(item.total_value),
+                pricedAssets=item.priced_assets,
+                unpricedAssets=item.unpriced_assets,
+            )
+            for item in result.snapshots
+        ],
+        created=result.created,
+        updated=result.updated,
+        replaced=result.replaced,
+        pricesStored=result.prices_stored,
+        ratesStored=result.rates_stored,
+        skippedAssets=[
+            BackfillSkippedAsset(
+                assetId=item.asset_id,
+                name=item.name,
+                isin=item.isin,
+                reason=item.reason,
+            )
+            for item in result.skipped_assets
+        ],
+        skippedMonths=[
+            BackfillSkippedMonth(month=item.month, reason=item.reason)
+            for item in result.skipped_months
+        ],
+    )
+
+
+@router.post(
+    "/backfill",
+    response_model=ValuationBackfillResult,
+    summary="Backfill monthly valuations from MOEX history",
+)
+def backfill_valuation_history(
+    payload: ValuationBackfillRequest,
+    user: UserModel = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    session: Session = Depends(get_backend_db),
+) -> ValuationBackfillResult:
+    """Build historical monthly snapshots for the imported report period.
+
+    The task uses the `eign_backend` role because the API role can only read
+    `valuations`. All portfolio assets with an ISIN are valued with their
+    historical trade quantities and MOEX closing prices on the last MOEX
+    trading day of each month; assets without ISIN or MOEX history are
+    excluded and reported in `skippedAssets`.
+    """
+    positions = [
+        BackfillPosition(
+            asset_id=item.assetId,
+            closing_quantity=Decimal(str(item.closingQuantity)),
+        )
+        for item in payload.positions
+    ]
+    try:
+        result = backfill_valuations(
+            session,
+            owner_id=user.id,
+            base_currency=user.base_currency,
+            date_from=payload.dateFrom,
+            date_to=payload.dateTo,
+            positions=positions,
+            settings=settings,
+        )
+    except BackfillNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except BackfillValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except BackfillUpstreamError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    session.commit()
+    return _to_backfill_result(result)
 
 
 @router.get("", response_model=list[Valuation], summary="List stored valuations")

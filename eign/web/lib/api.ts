@@ -197,6 +197,10 @@ export function fetchIncomeSummary(
   return request<IncomeSummary>(identity, `/income/summary?year=${year}`);
 }
 
+export function fetchIncomeYears(identity: Identity): Promise<number[]> {
+  return request<number[]>(identity, "/income/years");
+}
+
 export function fetchTradePlans(identity: Identity, month: string): Promise<TradePlan[]> {
   return request<TradePlan[]>(identity, `/trade-plan?month=${month}-01`);
 }

@@ -5,12 +5,14 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, joinedload
 
 from .models import Asset as AssetModel
 from .models import Price as PriceModel
 from .models import Trade as TradeModel
+from .models import Valuation as ValuationModel
+from .models import ValuationItem as ValuationItemModel
 
 CASH_CLASS_CODE = "CASH"
 METAL_CLASS_CODE = "METAL"
@@ -442,6 +444,90 @@ def aggregate_positions(
             )
         )
     return grouped
+
+
+def store_valuation_snapshot(
+    session: Session,
+    *,
+    owner_id: int,
+    valuation_date: date,
+    total_value: Decimal,
+    currency: str,
+    created_by: str,
+    by_class: dict[int, tuple[str, Decimal]],
+) -> tuple[ValuationModel, bool, int]:
+    """Store one monthly snapshot and ensure at most one snapshot per month.
+
+    The snapshot for `valuation_date` is created or updated, its class
+    breakdown is replaced, and older snapshots in the same calendar month
+    (for example, snapshots made on the 1st before the job switched to the
+    last trading day) are removed. Returns the snapshot, whether it was newly
+    created, and the number of removed same-month snapshots.
+    """
+    existing = session.execute(
+        select(ValuationModel).where(
+            ValuationModel.owner_id == owner_id,
+            ValuationModel.valuation_date == valuation_date,
+        )
+    ).scalar_one_or_none()
+    created = existing is None
+    if existing is None:
+        snapshot = ValuationModel(
+            owner_id=owner_id,
+            valuation_date=valuation_date,
+            total_value=total_value,
+            currency=currency,
+            created_by=created_by,
+        )
+        session.add(snapshot)
+        session.flush()
+    else:
+        snapshot = existing
+        snapshot.total_value = total_value
+        snapshot.currency = currency
+        snapshot.created_by = created_by
+
+    month_start = valuation_date.replace(day=1)
+    next_month = (
+        date(valuation_date.year + 1, 1, 1)
+        if valuation_date.month == 12
+        else date(valuation_date.year, valuation_date.month + 1, 1)
+    )
+    other_ids = list(
+        session.execute(
+            select(ValuationModel.id).where(
+                ValuationModel.owner_id == owner_id,
+                ValuationModel.valuation_date >= month_start,
+                ValuationModel.valuation_date < next_month,
+                ValuationModel.id != snapshot.id,
+            )
+        ).scalars()
+    )
+    if other_ids:
+        session.execute(
+            delete(ValuationItemModel).where(
+                ValuationItemModel.valuation_id.in_(other_ids)
+            )
+        )
+        session.execute(
+            delete(ValuationModel).where(ValuationModel.id.in_(other_ids))
+        )
+
+    session.execute(
+        delete(ValuationItemModel).where(
+            ValuationItemModel.valuation_id == snapshot.id
+        )
+    )
+    for class_id, (_class_code, value) in sorted(by_class.items()):
+        session.add(
+            ValuationItemModel(
+                valuation_id=snapshot.id,
+                asset_class_id=class_id,
+                value=value.quantize(Decimal("0.00000001")),
+            )
+        )
+    session.flush()
+    return snapshot, created, len(other_ids)
 
 
 def value_portfolio(

@@ -603,6 +603,72 @@ class Valuation(BaseModel):
     createdAt: datetime = Field(description="Creation timestamp.")
 
 
+class ValuationBackfillPosition(BaseModel):
+    """A report position whose historical months should be backfilled."""
+
+    assetId: int = Field(description="Portfolio position identifier.")
+    closingQuantity: float = Field(
+        ge=0,
+        description="Closing quantity from the broker report; 0 means sold out.",
+    )
+
+
+class ValuationBackfillRequest(BaseModel):
+    """Request to build historical monthly snapshots from MOEX data."""
+
+    dateFrom: date = Field(description="First day of the broker report period.")
+    dateTo: date = Field(description="Last day of the broker report period.")
+    positions: list[ValuationBackfillPosition] = Field(
+        min_length=1,
+        description="Positions present in the broker report.",
+    )
+
+
+class BackfillSkippedAsset(BaseModel):
+    """An asset excluded from historical valuation."""
+
+    assetId: int = Field(description="Position identifier.")
+    name: str = Field(description="Position name.")
+    isin: str | None = Field(default=None, description="ISIN, if present.")
+    reason: str = Field(description="Why the asset was excluded.")
+
+
+class BackfillSkippedMonth(BaseModel):
+    """A month for which no historical snapshot was stored."""
+
+    month: date = Field(description="Month (first day).")
+    reason: str = Field(description="Why the month was skipped.")
+
+
+class BackfillSnapshot(BaseModel):
+    """A stored historical snapshot."""
+
+    valuationDate: date = Field(description="Last MOEX trading day of the month.")
+    totalValue: float = Field(description="Portfolio value in the base currency.")
+    pricedAssets: int = Field(description="Assets included in the valuation.")
+    unpricedAssets: int = Field(description="Held assets that could not be valued.")
+
+
+class ValuationBackfillResult(BaseModel):
+    """Result of the valuation backfill task."""
+
+    baseCurrency: str = Field(description="Base currency of the portfolio.")
+    dateFrom: date = Field(description="First day of the report period.")
+    dateTo: date = Field(description="Last day of the report period.")
+    snapshots: list[BackfillSnapshot] = Field(description="Stored snapshots.")
+    created: int = Field(description="Snapshots created.")
+    updated: int = Field(description="Snapshots updated in place.")
+    replaced: int = Field(description="Other same-month snapshots replaced.")
+    pricesStored: int = Field(description="MOEX prices inserted or updated.")
+    ratesStored: int = Field(description="CBR rates inserted or updated.")
+    skippedAssets: list[BackfillSkippedAsset] = Field(
+        description="Assets excluded from the historical valuation."
+    )
+    skippedMonths: list[BackfillSkippedMonth] = Field(
+        description="Months without a stored snapshot."
+    )
+
+
 class MonthlyPerformance(BaseModel):
     """Performance of one sub-period between two snapshots."""
 
