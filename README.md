@@ -57,7 +57,12 @@ logos/
 
 ### Database Schema
 
-All tables reside in the `logos` schema and are defined in `models.py`:
+The shared database contains two application schemas: `logos` for the
+financial analytics models and `eign` for the private portfolio service.
+
+#### `logos` schema
+
+All tables live in the `logos` schema and are defined in root `models.py`:
 
 | Table | Purpose |
 |---|---|
@@ -72,7 +77,35 @@ All tables reside in the `logos` schema and are defined in `models.py`:
 | `scenario_variables` | Individual adjustments (operator + value) within a scenario |
 | `forecasts` | Forecasted metric values: company × scenario × year × metric |
 
-See `logos.erm.json` for the full entity-relationship diagram (compatible with ERD tools like [ermaster](https://github.com/nickgak/ER-Master)).
+#### `eign` schema
+
+All Eign tables live in the `eign` schema and are defined in
+`eign/app/models.py` (separate Alembic chain, version table
+`alembic_version_eign`):
+
+| Table | Purpose |
+|---|---|
+| `users` | Portfolio owners: login (mTLS CN), role, activity, base currency, risk-free rate, income tax rate, last login |
+| `asset_classes` | Asset class dictionary (`EQUITY`, `BOND`, `REIT`, `CASH`, `METAL`) |
+| `assets` | Portfolio positions: owner, class, ticker/ISIN, metal form/weight, currency, quantity, average/current price, custodian |
+| `trades` | Buy/sell transactions and technical records. Technical fields: `trade_role` (`TRADE`, `OPENING_BALANCE`, `REDEMPTION`, `TRANSFER`, `CONVERSION`, `SPLIT_CREDIT`, `TAX_REBALANCE`), `affects_quantity`, `affects_cash_flow`, `corporate_action_id` |
+| `corporate_actions` | Splits/consolidations/conversions: `asset_id`, `action_type`, `effective_date`, `ratio_from`, `ratio_to`, `note`; split credits are not counted as cash flows |
+| `goals` | One portfolio goal per user: target value, currency (fiat or metal), target annual return |
+| `goal_allocations` | Target weights of asset classes inside a goal |
+| `valuations` | Monthly portfolio valuation snapshots: owner, date (last MOEX trading day), total value in base currency, `created_by` (`backend`/`backfill`) |
+| `valuation_items` | Per-asset-class value inside a valuation snapshot |
+| `trade_plan` | Planned buys/sells by month for an asset class or position; execution is derived from the month's trades |
+| `income_plan` | Planned income per unit of a position for a month, with its own tax rate and derived gross/net values |
+| `income_plan_fact` | Manual plan/fact income rows per position, month and income type; actual amounts are net of tax |
+| `prices` | Market price and currency-rate cache: instrument (ticker/ISIN/metal/currency), type, source (`moex`/`cbr`/`guldvegt`/`manual`), date, price, currency |
+
+Eign uses two technical database roles: `eign_frontend` for API requests
+(positions, trades, plans, income, goals, manual quotes; read-only valuations)
+and `eign_backend` for background jobs and backfill (`prices`, `valuations`,
+`valuation_items`; no writes to positions/trades).
+
+See `logos.erm.json` for the full entity-relationship diagram (compatible with
+ERD tools like [ermaster](https://github.com/nickgak/ER-Master)).
 
 ## Gûldvegt
 
@@ -372,10 +405,14 @@ cd eign
 
 ### Database Schema
 
-All Eign tables live in the `eign` schema: `users` (with `income_tax_rate`,
-default 13 %), `asset_classes`, `assets`, `trades`, `trade_plan`, `income_plan`,
-`income_plan_fact`, `goals`, `goal_allocations`, `valuations`, `valuation_items`,
-`prices`.
+All Eign tables live in the `eign` schema (see the detailed
+[`eign` schema description](#eign-schema) above): `users` (with
+`base_currency`, `risk_free_rate`, `income_tax_rate`), `asset_classes`,
+`assets`, `trades` (including technical fields `trade_role`,
+`affects_quantity`, `affects_cash_flow`, `corporate_action_id`),
+`corporate_actions` (splits/consolidations), `trade_plan`, `income_plan`,
+`income_plan_fact`, `goals`, `goal_allocations`, `valuations` (one snapshot per
+month on the last MOEX trading day), `valuation_items`, `prices`.
 
 ### Background jobs
 
