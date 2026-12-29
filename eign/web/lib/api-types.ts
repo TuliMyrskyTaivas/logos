@@ -1962,6 +1962,11 @@ export interface components {
              */
             price: number;
             /**
+             * Amount
+             * @description Total trade amount (quantity × price); for CASH positions this is the deposited or withdrawn sum.
+             */
+            amount: number;
+            /**
              * Fee
              * @description Commission paid.
              */
@@ -1986,6 +1991,9 @@ export interface components {
         /**
          * TradeCreate
          * @description Payload for registering a trade.
+         *
+         *     Cash positions use `amount` only: a BUY deposits money and a SELL withdraws
+         *     it. Other positions use `quantity` and `price`.
          */
         TradeCreate: {
             /**
@@ -2007,17 +2015,22 @@ export interface components {
             tradeDate: string;
             /**
              * Quantity
-             * @description Traded quantity.
+             * @description Traded quantity; required for non-CASH positions.
              */
-            quantity: number;
+            quantity?: number | null;
             /**
              * Price
-             * @description Price per unit.
+             * @description Price per unit; required for non-CASH positions.
              */
-            price: number;
+            price?: number | null;
+            /**
+             * Amount
+             * @description Deposited or withdrawn sum; required for CASH positions only.
+             */
+            amount?: number | null;
             /**
              * Fee
-             * @description Commission paid.
+             * @description Commission paid (always zero for CASH positions).
              * @default 0
              */
             fee: number;
@@ -2207,6 +2220,11 @@ export interface components {
             quantity?: number | null;
             /** Price */
             price?: number | null;
+            /**
+             * Amount
+             * @description Deposited or withdrawn sum; CASH positions only.
+             */
+            amount?: number | null;
             /** Fee */
             fee?: number | null;
             /** Currency */

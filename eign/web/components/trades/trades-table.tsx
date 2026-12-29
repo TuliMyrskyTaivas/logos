@@ -7,7 +7,7 @@ import {
   useReactTable,
   type SortingState,
 } from "@tanstack/react-table";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { Asset, Trade, TradeSortField, TradeType } from "@/lib/types";
 import { formatDate, formatMoney, formatQuantity } from "@/lib/format";
@@ -70,6 +70,10 @@ export function TradesTable({
     () => new Map(assets.map((asset) => [asset.id, asset])),
     [assets],
   );
+  const isCashTrade = useCallback(
+    (trade: Trade) => assetsById.get(trade.assetId)?.assetClassCode === "CASH",
+    [assetsById],
+  );
 
   const columns = useMemo(
     () => [
@@ -94,32 +98,47 @@ export function TradesTable({
       }),
       columnHelper.accessor("tradeType", {
         header: "Direction",
-        cell: (info) => (
-          <span
-            className={cn(
-              "rounded-full px-2 py-0.5 text-xs font-semibold",
-              info.getValue() === "BUY"
-                ? "bg-positive/15 text-positive"
-                : "bg-negative/15 text-negative",
-            )}
-          >
-            {info.getValue()}
-          </span>
-        ),
+        cell: (info) => {
+          const value = info.getValue();
+          const label = isCashTrade(info.row.original)
+            ? value === "BUY"
+              ? "Deposit"
+              : "Withdraw"
+            : value;
+          return (
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-xs font-semibold",
+                value === "BUY"
+                  ? "bg-positive/15 text-positive"
+                  : "bg-negative/15 text-negative",
+              )}
+            >
+              {label}
+            </span>
+          );
+        },
       }),
       columnHelper.accessor("quantity", {
         header: "Quantity",
-        cell: (info) => formatQuantity(info.getValue()),
+        cell: (info) =>
+          isCashTrade(info.row.original) ? "—" : formatQuantity(info.getValue()),
         meta: { align: "right" },
       }),
       columnHelper.accessor("price", {
         header: "Price",
-        cell: (info) => formatMoney(info.getValue(), info.row.original.currency),
+        cell: (info) =>
+          isCashTrade(info.row.original)
+            ? "—"
+            : formatMoney(info.getValue(), info.row.original.currency),
         meta: { align: "right" },
       }),
       columnHelper.accessor("fee", {
         header: "Fee",
-        cell: (info) => formatMoney(info.getValue(), info.row.original.currency),
+        cell: (info) =>
+          isCashTrade(info.row.original)
+            ? "—"
+            : formatMoney(info.getValue(), info.row.original.currency),
         meta: { align: "right" },
       }),
       columnHelper.display({
@@ -127,7 +146,7 @@ export function TradesTable({
         header: "Amount",
         cell: (info) => {
           const trade = info.row.original;
-          return formatMoney(trade.quantity * trade.price, trade.currency);
+          return formatMoney(trade.amount, trade.currency);
         },
         meta: { align: "right" },
       }),
@@ -156,7 +175,7 @@ export function TradesTable({
         },
       }),
     ],
-    [assetsById, onEdit, onDelete],
+    [isCashTrade, onEdit, onDelete],
   );
 
   const table = useReactTable({

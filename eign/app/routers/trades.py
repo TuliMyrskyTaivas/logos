@@ -6,7 +6,7 @@ from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..auth import get_current_user
 from ..database import get_frontend_db
@@ -26,6 +26,13 @@ from ..schemas import (
 
 router = APIRouter(prefix="/trades", tags=["trades"])
 
+CASH_CLASS_CODE = "CASH"
+
+
+def _is_cash_asset(asset: AssetModel) -> bool:
+    """Whether the position is a cash balance (its trades move money)."""
+    return asset.asset_class.code == CASH_CLASS_CODE
+
 
 def to_api_trade(trade: TradeModel) -> Trade:
     """Convert the ORM trade into the API representation."""
@@ -36,6 +43,7 @@ def to_api_trade(trade: TradeModel) -> Trade:
         tradeDate=trade.trade_date,
         quantity=float(trade.quantity),
         price=float(trade.price),
+        amount=float(trade.quantity * trade.price),
         fee=float(trade.fee),
         currency=trade.currency,
         note=trade.note,
@@ -111,9 +119,9 @@ def recalculate_position(session: Session, asset: AssetModel) -> None:
 
 def _get_owned_asset(session: Session, owner_id: int, asset_id: int) -> AssetModel:
     asset = session.execute(
-        select(AssetModel).where(
-            AssetModel.id == asset_id, AssetModel.owner_id == owner_id
-        )
+        select(AssetModel)
+        .options(joinedload(AssetModel.asset_class))
+        .where(AssetModel.id == asset_id, AssetModel.owner_id == owner_id)
     ).scalar_one_or_none()
     if asset is None:
         raise HTTPException(
@@ -223,14 +231,43 @@ def create_trade(
     asset = _get_owned_asset(session, user.id, payload.assetId)
     currency = _resolve_currency(asset, payload.currency)
 
+    if _is_cash_asset(asset):
+        if payload.amount is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="amount is required for CASH trades",
+            )
+        if payload.quantity is not None or payload.price is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="quantity and price are not allowed for CASH trades",
+            )
+        quantity = Decimal(str(payload.amount))
+        price = Decimal("1")
+        fee = Decimal("0")
+    else:
+        if payload.amount is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="amount is only allowed for CASH trades",
+            )
+        if payload.quantity is None or payload.price is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="quantity and price are required for non-CASH trades",
+            )
+        quantity = Decimal(str(payload.quantity))
+        price = Decimal(str(payload.price))
+        fee = Decimal(str(payload.fee))
+
     trade = TradeModel(
         owner_id=user.id,
         asset=asset,
         trade_type=payload.tradeType,
         trade_date=payload.tradeDate,
-        quantity=Decimal(str(payload.quantity)),
-        price=Decimal(str(payload.price)),
-        fee=Decimal(str(payload.fee)),
+        quantity=quantity,
+        price=price,
+        fee=fee,
         currency=currency,
         note=payload.note,
     )
@@ -256,6 +293,19 @@ def update_trade(
     trade = _get_owned_trade(session, user.id, tradeId)
     asset = _get_owned_asset(session, user.id, trade.asset_id)
     data = payload.model_dump(exclude_unset=True)
+    is_cash = _is_cash_asset(asset)
+
+    if is_cash:
+        if data.get("quantity") is not None or data.get("price") is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="quantity and price are not allowed for CASH trades",
+            )
+    elif data.get("amount") is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="amount is only allowed for CASH trades",
+        )
 
     if "currency" in data and data["currency"] is not None:
         trade.currency = _resolve_currency(asset, data["currency"])
@@ -263,12 +313,18 @@ def update_trade(
         trade.trade_type = data["tradeType"]
     if "tradeDate" in data and data["tradeDate"] is not None:
         trade.trade_date = data["tradeDate"]
-    if "quantity" in data and data["quantity"] is not None:
-        trade.quantity = Decimal(str(data["quantity"]))
-    if "price" in data and data["price"] is not None:
-        trade.price = Decimal(str(data["price"]))
-    if "fee" in data and data["fee"] is not None:
-        trade.fee = Decimal(str(data["fee"]))
+    if is_cash:
+        if data.get("amount") is not None:
+            trade.quantity = Decimal(str(data["amount"]))
+            trade.price = Decimal("1")
+        trade.fee = Decimal("0")
+    else:
+        if "quantity" in data and data["quantity"] is not None:
+            trade.quantity = Decimal(str(data["quantity"]))
+        if "price" in data and data["price"] is not None:
+            trade.price = Decimal(str(data["price"]))
+        if "fee" in data and data["fee"] is not None:
+            trade.fee = Decimal(str(data["fee"]))
     if "note" in data:
         trade.note = data["note"]
 

@@ -205,6 +205,12 @@ class Trade(BaseModel):
     tradeDate: date = Field(description="Trade date.")
     quantity: float = Field(description="Traded quantity.")
     price: float = Field(description="Price per unit.")
+    amount: float = Field(
+        description=(
+            "Total trade amount (quantity × price); for CASH positions this is "
+            "the deposited or withdrawn sum."
+        )
+    )
     fee: float = Field(description="Commission paid.")
     currency: str = Field(description="Trade currency.")
     note: str | None = Field(default=None, description="Free-form note.")
@@ -221,14 +227,31 @@ class TradePage(BaseModel):
 
 
 class TradeCreate(BaseModel):
-    """Payload for registering a trade."""
+    """Payload for registering a trade.
+
+    Cash positions use `amount` only: a BUY deposits money and a SELL withdraws
+    it. Other positions use `quantity` and `price`.
+    """
 
     assetId: int = Field(description="Position the trade belongs to.")
     tradeType: TradeType = Field(description="BUY or SELL.")
     tradeDate: date = Field(description="Trade date.")
-    quantity: float = Field(gt=0, description="Traded quantity.")
-    price: float = Field(ge=0, description="Price per unit.")
-    fee: float = Field(default=0, ge=0, description="Commission paid.")
+    quantity: float | None = Field(
+        default=None, gt=0, description="Traded quantity; required for non-CASH positions."
+    )
+    price: float | None = Field(
+        default=None, ge=0, description="Price per unit; required for non-CASH positions."
+    )
+    amount: float | None = Field(
+        default=None,
+        gt=0,
+        description="Deposited or withdrawn sum; required for CASH positions only.",
+    )
+    fee: float = Field(
+        default=0,
+        ge=0,
+        description="Commission paid (always zero for CASH positions).",
+    )
     currency: str | None = Field(
         default=None,
         pattern=CURRENCY_PATTERN,
@@ -244,6 +267,9 @@ class TradeUpdate(BaseModel):
     tradeDate: date | None = None
     quantity: float | None = Field(default=None, gt=0)
     price: float | None = Field(default=None, ge=0)
+    amount: float | None = Field(
+        default=None, gt=0, description="Deposited or withdrawn sum; CASH positions only."
+    )
     fee: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
     note: str | None = Field(default=None, max_length=512)

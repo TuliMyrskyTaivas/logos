@@ -122,7 +122,7 @@ export function TradesView({
         description={
           target?.kind === "edit"
             ? "The position is recalculated from the whole remaining trade history."
-            : "The price and fee are given in the position currency."
+            : "The trade is recorded in the position currency; cash trades use an amount only."
         }
         onClose={() => setTarget(null)}
       >

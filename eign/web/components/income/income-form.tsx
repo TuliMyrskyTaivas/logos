@@ -178,7 +178,11 @@ export function IncomeForm({
             inputMode="decimal"
           />
         </Field>
-        <Field label="Actual amount" htmlFor="income-actual">
+        <Field
+          label="Actual amount"
+          htmlFor="income-actual"
+          hint="After income tax; enter the net amount actually received."
+        >
           <Input
             id="income-actual"
             value={actual}

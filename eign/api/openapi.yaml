@@ -3012,6 +3012,11 @@ components:
           type: number
           title: Price
           description: Price per unit.
+        amount:
+          type: number
+          title: Amount
+          description: Total trade amount (quantity × price); for CASH positions this is the deposited
+            or withdrawn sum.
         fee:
           type: number
           title: Fee
@@ -3039,6 +3044,7 @@ components:
       - tradeDate
       - quantity
       - price
+      - amount
       - fee
       - currency
       - createdAt
@@ -3063,20 +3069,31 @@ components:
           title: Tradedate
           description: Trade date.
         quantity:
-          type: number
-          exclusiveMinimum: 0.0
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
           title: Quantity
-          description: Traded quantity.
+          description: Traded quantity; required for non-CASH positions.
         price:
-          type: number
-          minimum: 0.0
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
           title: Price
-          description: Price per unit.
+          description: Price per unit; required for non-CASH positions.
+        amount:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Amount
+          description: Deposited or withdrawn sum; required for CASH positions only.
         fee:
           type: number
           minimum: 0.0
           title: Fee
-          description: Commission paid.
+          description: Commission paid (always zero for CASH positions).
           default: 0
         currency:
           anyOf:
@@ -3096,10 +3113,13 @@ components:
       - assetId
       - tradeType
       - tradeDate
-      - quantity
-      - price
       title: TradeCreate
-      description: Payload for registering a trade.
+      description: 'Payload for registering a trade.
+
+
+        Cash positions use `amount` only: a BUY deposits money and a SELL withdraws
+
+        it. Other positions use `quantity` and `price`.'
     TradePage:
       properties:
         items:
@@ -3343,6 +3363,13 @@ components:
             minimum: 0.0
           - type: 'null'
           title: Price
+        amount:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Amount
+          description: Deposited or withdrawn sum; CASH positions only.
         fee:
           anyOf:
           - type: number

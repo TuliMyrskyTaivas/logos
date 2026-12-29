@@ -36,12 +36,14 @@ export function TradeForm({
   const [tradeDate, setTradeDate] = useState(trade?.tradeDate ?? today());
   const [quantity, setQuantity] = useState(trade ? String(trade.quantity) : "");
   const [price, setPrice] = useState(trade ? String(trade.price) : "");
+  const [amount, setAmount] = useState(trade ? String(trade.amount) : "");
   const [fee, setFee] = useState(trade ? String(trade.fee) : "0");
   const [note, setNote] = useState(trade?.note ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const selectedAsset = assets.find((asset) => String(asset.id) === assetId);
+  const isCash = selectedAsset?.assetClassCode === "CASH";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -55,37 +57,57 @@ export function TradeForm({
       setError("Trade date is required.");
       return;
     }
-    const parsedQuantity = numberOrNull(quantity);
-    if (parsedQuantity === null || parsedQuantity <= 0) {
-      setError("Quantity must be greater than zero.");
-      return;
-    }
-    const parsedPrice = numberOrNull(price);
-    if (parsedPrice === null || parsedPrice < 0) {
-      setError("Price must be zero or greater.");
-      return;
-    }
-    const parsedFee = numberOrNull(fee) ?? 0;
-    if (parsedFee < 0) {
-      setError("Fee cannot be negative.");
-      return;
-    }
 
-    const shared = {
-      tradeType,
-      tradeDate,
-      quantity: parsedQuantity,
-      price: parsedPrice,
-      fee: parsedFee,
-      note: note.trim() === "" ? null : note.trim(),
+    const noteValue = note.trim() === "" ? null : note.trim();
+    let payload: {
+      tradeType: TradeType;
+      tradeDate: string;
+      amount?: number;
+      quantity?: number;
+      price?: number;
+      fee?: number;
+      note: string | null;
     };
+
+    if (isCash) {
+      const parsedAmount = numberOrNull(amount);
+      if (parsedAmount === null || parsedAmount <= 0) {
+        setError("Amount must be greater than zero.");
+        return;
+      }
+      payload = { tradeType, tradeDate, amount: parsedAmount, note: noteValue };
+    } else {
+      const parsedQuantity = numberOrNull(quantity);
+      if (parsedQuantity === null || parsedQuantity <= 0) {
+        setError("Quantity must be greater than zero.");
+        return;
+      }
+      const parsedPrice = numberOrNull(price);
+      if (parsedPrice === null || parsedPrice < 0) {
+        setError("Price must be zero or greater.");
+        return;
+      }
+      const parsedFee = numberOrNull(fee) ?? 0;
+      if (parsedFee < 0) {
+        setError("Fee cannot be negative.");
+        return;
+      }
+      payload = {
+        tradeType,
+        tradeDate,
+        quantity: parsedQuantity,
+        price: parsedPrice,
+        fee: parsedFee,
+        note: noteValue,
+      };
+    }
 
     setSaving(true);
     try {
       if (trade) {
-        await patchJson(`/trades/${trade.id}`, shared);
+        await patchJson(`/trades/${trade.id}`, payload);
       } else {
-        await postJson("/trades", { ...shared, assetId: Number(assetId) });
+        await postJson("/trades", { ...payload, assetId: Number(assetId) });
       }
       onSaved();
     } catch (caught) {
@@ -121,14 +143,23 @@ export function TradeForm({
             ))}
           </Select>
         </Field>
-        <Field label="Direction" htmlFor="trade-type">
+        <Field label={isCash ? "Operation" : "Direction"} htmlFor="trade-type">
           <Select
             id="trade-type"
             value={tradeType}
             onChange={(event) => setTradeType(event.target.value as TradeType)}
           >
-            <option value="BUY">BUY</option>
-            <option value="SELL">SELL</option>
+            {isCash ? (
+              <>
+                <option value="BUY">Deposit</option>
+                <option value="SELL">Withdraw</option>
+              </>
+            ) : (
+              <>
+                <option value="BUY">BUY</option>
+                <option value="SELL">SELL</option>
+              </>
+            )}
           </Select>
         </Field>
         <Field label="Trade date" htmlFor="trade-date">
@@ -139,38 +170,55 @@ export function TradeForm({
             onChange={(event) => setTradeDate(event.target.value)}
           />
         </Field>
-        <Field
-          label="Quantity"
-          htmlFor="trade-quantity"
-          hint={selectedAsset ? `Units of the position (${selectedAsset.unit}).` : undefined}
-        >
-          <Input
-            id="trade-quantity"
-            value={quantity}
-            onChange={(event) => setQuantity(event.target.value)}
-            inputMode="decimal"
-          />
-        </Field>
-        <Field
-          label="Price per unit"
-          htmlFor="trade-price"
-          hint={selectedAsset ? `In ${selectedAsset.currency}.` : undefined}
-        >
-          <Input
-            id="trade-price"
-            value={price}
-            onChange={(event) => setPrice(event.target.value)}
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Fee" htmlFor="trade-fee" hint="Commission paid for the trade.">
-          <Input
-            id="trade-fee"
-            value={fee}
-            onChange={(event) => setFee(event.target.value)}
-            inputMode="decimal"
-          />
-        </Field>
+        {isCash ? (
+          <Field
+            label="Amount"
+            htmlFor="trade-amount"
+            hint={selectedAsset ? `In ${selectedAsset.currency}.` : undefined}
+          >
+            <Input
+              id="trade-amount"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              inputMode="decimal"
+            />
+          </Field>
+        ) : (
+          <>
+            <Field
+              label="Quantity"
+              htmlFor="trade-quantity"
+              hint={selectedAsset ? `Units of the position (${selectedAsset.unit}).` : undefined}
+            >
+              <Input
+                id="trade-quantity"
+                value={quantity}
+                onChange={(event) => setQuantity(event.target.value)}
+                inputMode="decimal"
+              />
+            </Field>
+            <Field
+              label="Price per unit"
+              htmlFor="trade-price"
+              hint={selectedAsset ? `In ${selectedAsset.currency}.` : undefined}
+            >
+              <Input
+                id="trade-price"
+                value={price}
+                onChange={(event) => setPrice(event.target.value)}
+                inputMode="decimal"
+              />
+            </Field>
+            <Field label="Fee" htmlFor="trade-fee" hint="Commission paid for the trade.">
+              <Input
+                id="trade-fee"
+                value={fee}
+                onChange={(event) => setFee(event.target.value)}
+                inputMode="decimal"
+              />
+            </Field>
+          </>
+        )}
         <Field label="Note" htmlFor="trade-note" className="sm:col-span-2">
           <Textarea
             id="trade-note"

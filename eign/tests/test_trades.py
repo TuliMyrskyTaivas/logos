@@ -33,6 +33,29 @@ def _trade(
     )
 
 
+def _cash_trade(
+    client: TestClient,
+    headers: dict[str, str],
+    asset_id: int,
+    *,
+    trade_type: str = "BUY",
+    amount: float = 1000,
+    fee: float = 0,
+    trade_date: str = "2025-01-15",
+) -> Any:
+    return client.post(
+        "/trades",
+        headers=headers,
+        json={
+            "assetId": asset_id,
+            "tradeType": trade_type,
+            "tradeDate": trade_date,
+            "amount": amount,
+            "fee": fee,
+        },
+    )
+
+
 def _position(client: TestClient, headers: dict[str, str], asset_id: int) -> dict[str, Any]:
     response = client.get(f"/assets/{asset_id}", headers=headers)
     assert response.status_code == 200
@@ -48,6 +71,7 @@ def test_buy_updates_quantity_and_average(
     assert created.status_code == 201
     assert created.json()["assetId"] == asset["id"]
     assert created.json()["currency"] == "RUB"
+    assert created.json()["amount"] == 1000
 
     position = _position(client, admin, asset["id"])
     assert position["quantity"] == 10
@@ -356,3 +380,119 @@ def test_trades_can_be_paged_filtered_and_sorted(
     legacy = client.get("/trades", headers=admin).json()
     assert isinstance(legacy, list)
     assert len(legacy) == 4
+
+
+def test_cash_deposit_and_withdraw_use_amount(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="Deposit", assetClassId=4, unit="RUB", currency="RUB")
+
+    deposit = _cash_trade(client, admin, asset["id"], amount=1000, fee=50)
+    assert deposit.status_code == 201
+    deposited = deposit.json()
+    assert deposited["amount"] == 1000
+    assert deposited["quantity"] == 1000
+    assert deposited["price"] == 1
+    assert deposited["fee"] == 0
+
+    position = _position(client, admin, asset["id"])
+    assert position["quantity"] == 1000
+    assert position["avgPurchasePrice"] == 1
+    assert position["currentPrice"] == 1
+
+    withdraw = _cash_trade(
+        client,
+        admin,
+        asset["id"],
+        trade_type="SELL",
+        amount=400,
+        trade_date="2025-02-15",
+    )
+    assert withdraw.status_code == 201
+    assert withdraw.json()["amount"] == 400
+    assert withdraw.json()["quantity"] == 400
+    assert withdraw.json()["price"] == 1
+
+    position = _position(client, admin, asset["id"])
+    assert position["quantity"] == 600
+    assert position["avgPurchasePrice"] == 1
+
+
+def test_cash_withdraw_exceeding_balance_is_rejected(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="Deposit", assetClassId=4, unit="RUB", currency="RUB")
+    _cash_trade(client, admin, asset["id"], amount=500)
+
+    response = _cash_trade(client, admin, asset["id"], trade_type="SELL", amount=600)
+    assert response.status_code == 409
+    assert _position(client, admin, asset["id"])["quantity"] == 500
+
+
+def test_cash_trade_requires_amount_only(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="Deposit", assetClassId=4, unit="RUB", currency="RUB")
+
+    without_amount = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "quantity": 10,
+            "price": 100,
+        },
+    )
+    assert without_amount.status_code == 422
+
+    with_price = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "amount": 1000,
+            "price": 1,
+        },
+    )
+    assert with_price.status_code == 422
+
+
+def test_non_cash_trade_rejects_amount(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="SBER")
+    response = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "amount": 1000,
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_update_cash_trade_amount_keeps_price_one_and_fee_zero(
+    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+) -> None:
+    asset = asset_factory(name="Deposit", assetClassId=4, unit="RUB", currency="RUB")
+    trade = _cash_trade(client, admin, asset["id"], amount=1000).json()
+
+    updated = client.patch(
+        f"/trades/{trade['id']}",
+        headers=admin,
+        json={"amount": 1500, "fee": 99},
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert body["amount"] == 1500
+    assert body["quantity"] == 1500
+    assert body["price"] == 1
+    assert body["fee"] == 0
+    assert _position(client, admin, asset["id"])["quantity"] == 1500
