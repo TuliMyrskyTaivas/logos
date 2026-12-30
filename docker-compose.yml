@@ -48,6 +48,35 @@ services:
       db:
         condition: service_healthy
 
+  eign:
+    image: registry.ice-castle.ru/eign:latest
+    build:
+      context: ./eign
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      EIGN_DB_HOST: db
+      EIGN_DB_PORT: "5432"
+      EIGN_DB_NAME: "${POSTGRES_DB}"
+      EIGN_DB_USER: eign_frontend
+      EIGN_DB_PASSWORD: "${EIGN_FRONTEND_PASSWORD}"
+      EIGN_DB_BACKEND_USER: eign_backend
+      EIGN_DB_BACKEND_PASSWORD: "${EIGN_BACKEND_PASSWORD}"
+      EIGN_GULDVEGT_URL: "http://guldvegt:9080"
+      EIGN_GULDVEGT_SECRET: "${GULDVEGT_BEARER_KEY}"
+      # Credentials used by the Alembic migrations (superuser).
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      # Role passwords for migration 0001, which creates eign_frontend/eign_backend.
+      EIGN_FRONTEND_PASSWORD: "${EIGN_FRONTEND_PASSWORD}"
+      EIGN_BACKEND_PASSWORD: "${EIGN_BACKEND_PASSWORD}"
+    depends_on:
+      db:
+        condition: service_healthy
+
   guldvegt:
     image: registry.ice-castle.ru/guldvegt:latest
     build:

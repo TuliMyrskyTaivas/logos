@@ -1,0 +1,26 @@
+# Version control
+.git
+.gitignore
+
+# Python environment and bytecode caches
+.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+
+# Local configuration and secrets
+.env
+.envrc
+
+# Frontend (built by its own Dockerfile)
+web
+
+# Development-only files not needed in the runtime image
+tests
+scripts
+requirements-dev.txt
+api
+*.md
+import_*_broker_report.py

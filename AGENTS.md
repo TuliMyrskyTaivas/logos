@@ -25,6 +25,7 @@ logos/
 ├── requirements.txt           # Python dependencies
 ├── logos.erm.json             # Entity-relationship model (ERD)
 ├── README.md
+├── ARCHITECTURE.md            # architecture, database schemas, HTTP APIs
 └── gûldvegt/                  # Go HTTP service for precious metals quotes
     ├── api/openapi.yaml       # OpenAPI 3.2 specification
     ├── cmd/api/main.go        # echo server entry point
@@ -55,7 +56,10 @@ bullion and investment coin quotes over HTTP:
 
 ## General Rules
 
-- Read `README.md` and relevant source files before making changes.
+- Read `README.md`, `ARCHITECTURE.md` and relevant source files before making
+  changes. `ARCHITECTURE.md` holds the architectural specification (database
+  schemas, HTTP APIs, authentication, background jobs); keep it up to date when
+  your changes affect any of those.
 - Keep changes minimal and focused; do not refactor unrelated code.
 - Preserve existing code style, naming conventions, and type hints.
 - Annotate function parameters, return types, and variables with type hints.
