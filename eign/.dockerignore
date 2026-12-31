@@ -14,8 +14,10 @@ __pycache__
 .env
 .envrc
 
-# Frontend (built by its own Dockerfile)
-web
+# Frontend artifacts and local configuration (built inside the Dockerfile)
+web/node_modules
+web/.next
+web/.env*.local
 
 # Development-only files not needed in the runtime image
 tests

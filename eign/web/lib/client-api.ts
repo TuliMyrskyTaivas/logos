@@ -1,5 +1,7 @@
 import { ApiError, errorDetail } from "./types";
 
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
 /**
  * Call the Eign API through the same-origin `/api/*` proxy.
  *
@@ -12,7 +14,11 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     headers.set("content-type", "application/json");
   }
 
-  const response = await fetch(`/api${path}`, { ...init, headers, cache: "no-store" });
+  const response = await fetch(`${basePath}/api${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
   if (!response.ok) {
     throw new ApiError(response.status, await errorDetail(response));
   }
