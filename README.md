@@ -244,39 +244,49 @@ reached the API: check `EIGN_API_URL` and that the backend is still listening
 [`eign/web/README.md`](eign/web/README.md) for the full script list and the
 `web/` layout.
 
-#### Importing a VTB broker report
+#### Importing VTB and Alfa-Bank broker reports
 
-`eign/import_vtb_broker_report.py` imports trades and income (dividends, coupons
-and ZPIF payouts) from a VTB Excel report through the Eign API. It is idempotent,
-restores opening balances for the first report and accepts consecutive yearly
-reports:
+Two scripts import trades and income from broker Excel reports through the Eign
+API:
+
+| Script | Broker | Notes |
+|---|---|---|
+| `eign/import_vtb_broker_report.py` | VTB | Imports securities and `GLDRUB_TOM` gold trades; dividends, coupons and ZPIF payouts |
+| `eign/import_alpha_broker_report.py` | Alfa-Bank | Positions are created under custodian `Альфа-Банк` and matched only within it, so the same ISIN held at another broker stays a separate position; promotional cash payments are skipped |
+
+Both are idempotent, restore opening balances, accept consecutive yearly reports
+and skip duplicates. They share the same options: `--input` is required;
+`--api-url`, `--dry-run` and the authentication options below are optional
+(`--help` prints the full usage).
+
+**Production (HTTPS through nginx).** Authenticate with a client certificate.
+Pass a PEM certificate and private key together, or a PKCS#12/PFX container
+holding both. The PFX password is read from `EIGN_PFX_PASSWORD`; when the
+variable is not set, the script prompts for it interactively:
 
 ```powershell
 cd eign
+..\.venv\Scripts\python.exe import_vtb_broker_report.py `
+  --input ..\2025.xlsx --api-url https://host/eign/api `
+  --cert client.crt --key client.key
+
+$env:EIGN_PFX_PASSWORD = "..."
+..\.venv\Scripts\python.exe import_alpha_broker_report.py `
+  --input ..\alpha-2025.xlsx --api-url https://host/eign/api --pfx client.pfx
+```
+
+`--key` and `--cert` must be specified together and cannot be combined with
+`--pfx`.
+
+**Local development.** Without certificate options the scripts use `--dev-login`
+(default identity: `EIGN_DEV_LOGIN`, then `EIGN_CLIENT_CN`, then `admin`) and
+send `X-Client-CN`/`X-SSL-Client-Verify` as before; it cannot be combined with
+certificate authentication. The default `--api-url` is `http://127.0.0.1:8080`:
+
+```powershell
 ..\.venv\Scripts\python.exe import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
-..\.venv\Scripts\python.exe import_vtb_broker_report.py --input ..\2025.xlsx
-```
-
-`--input` is required; `--api-url`, `--login` and `--dry-run` are optional
-(`--help` prints the full usage).
-
-#### Importing an Alfa-Bank broker report
-
-`eign/import_alpha_broker_report.py` imports trades and income (dividends and
-ZPIF payouts) from an Alfa-Bank Excel report through the Eign API. Positions are
-created under custodian `Альфа-Банк` and matched only within that custodian, so
-the same ISIN held at another broker stays a separate position. Promotional
-cash payments are skipped; the import is idempotent and restores opening
-balances for consecutive yearly reports:
-
-```powershell
-cd eign
 ..\.venv\Scripts\python.exe import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
-..\.venv\Scripts\python.exe import_alpha_broker_report.py --input ..\alpha-2025.xlsx
 ```
-
-`--input` is required; `--api-url`, `--login` and `--dry-run` are optional
-(`--help` prints the full usage).
 
 #### Tests
 

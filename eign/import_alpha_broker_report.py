@@ -38,9 +38,12 @@ Usage (from the ``eign`` directory):
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import re
+import ssl
+import tempfile
 import urllib.error
 import urllib.request
 import warnings
@@ -199,12 +202,71 @@ class EignApiError(RuntimeError):
         self.detail = detail
 
 
+def _ssl_context_from_files(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+    """Build a client TLS context from a PEM certificate and private key."""
+    context = ssl.create_default_context()
+    try:
+        context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        raise RuntimeError(f"cannot load client certificate/key: {exc}") from exc
+    return context
+
+
+def _ssl_context_from_pfx(pfx_path: Path) -> ssl.SSLContext:
+    """Build a client TLS context from a PKCS#12/PFX container."""
+    try:
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding,
+            NoEncryption,
+            PrivateFormat,
+            pkcs12,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "PFX authentication requires the 'cryptography' package "
+            "(install it with `pip install cryptography`)"
+        ) from exc
+
+    password = os.getenv("EIGN_PFX_PASSWORD")
+    if password is None:
+        password = getpass.getpass(f"PFX password for {pfx_path}: ")
+    password_bytes = password.encode("utf-8") if password else None
+
+    try:
+        private_key, certificate, additional_certificates = pkcs12.load_key_and_certificates(
+            pfx_path.read_bytes(), password_bytes
+        )
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot load PFX container {pfx_path}: {exc}") from exc
+    if private_key is None or certificate is None:
+        raise RuntimeError(f"PFX container {pfx_path} has no certificate or private key")
+
+    cert_pem = certificate.public_bytes(Encoding.PEM) + b"".join(
+        cert.public_bytes(Encoding.PEM) for cert in (additional_certificates or [])
+    )
+    key_pem = private_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cert_path = Path(tmp_dir) / "client-cert.pem"
+        key_path = Path(tmp_dir) / "client-key.pem"
+        cert_path.write_bytes(cert_pem)
+        key_path.write_bytes(key_pem)
+        return _ssl_context_from_files(cert_path, key_path)
+
+
 class EignClient:
     """Minimal JSON client for the Eign API."""
 
-    def __init__(self, base_url: str, login: str, *, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        login: str | None = None,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        timeout: float = 30.0,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.login = login
+        self.ssl_context = ssl_context
         self.timeout = timeout
 
     def _request(
@@ -216,11 +278,10 @@ class EignClient:
         timeout: float | None = None,
     ) -> Any:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {
-            "Accept": "application/json",
-            "X-Client-CN": self.login,
-            "X-SSL-Client-Verify": "SUCCESS",
-        }
+        headers = {"Accept": "application/json"}
+        if self.login is not None:
+            headers["X-Client-CN"] = self.login
+            headers["X-SSL-Client-Verify"] = "SUCCESS"
         if data is not None:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
@@ -228,7 +289,9 @@ class EignClient:
         )
         try:
             with urllib.request.urlopen(
-                request, timeout=timeout if timeout is not None else self.timeout
+                request,
+                timeout=timeout if timeout is not None else self.timeout,
+                context=self.ssl_context,
             ) as response:
                 payload = response.read().decode("utf-8")
                 return json.loads(payload) if payload else None
@@ -1671,6 +1734,43 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
     return 1 if backfill_failed else 0
 
 
+def _resolve_auth(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> tuple[str | None, ssl.SSLContext | None]:
+    """Resolve CLI authentication into dev headers or a client TLS context."""
+    has_key = args.key is not None
+    has_cert = args.cert is not None
+    has_pfx = args.pfx is not None
+    if has_pfx and (has_key or has_cert):
+        parser.error("--pfx cannot be combined with --key or --cert")
+    if has_key != has_cert:
+        parser.error("--key and --cert must be specified together")
+    if args.dev_login is not None and (has_pfx or has_key):
+        parser.error("--dev-login cannot be combined with certificate authentication")
+    if has_pfx:
+        if not args.pfx.exists():
+            parser.error(f"PFX file not found: {args.pfx}")
+        try:
+            return None, _ssl_context_from_pfx(args.pfx)
+        except RuntimeError as exc:
+            parser.error(str(exc))
+    if has_key:
+        for option, path in (("--key", args.key), ("--cert", args.cert)):
+            if not path.exists():
+                parser.error(f"{option} file not found: {path}")
+        try:
+            return None, _ssl_context_from_files(args.cert, args.key)
+        except RuntimeError as exc:
+            parser.error(str(exc))
+    dev_login = (
+        args.dev_login
+        or os.getenv("EIGN_DEV_LOGIN")
+        or os.getenv("EIGN_CLIENT_CN")
+        or DEFAULT_LOGIN
+    )
+    return dev_login, None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1697,9 +1797,31 @@ def main(argv: list[str] | None = None) -> int:
         help="Eign API base URL (default: EIGN_API_URL or http://127.0.0.1:8080)",
     )
     parser.add_argument(
-        "--login",
-        default=os.getenv("EIGN_DEV_LOGIN") or os.getenv("EIGN_CLIENT_CN") or DEFAULT_LOGIN,
-        help="X-Client-CN identity passed to the API (default: EIGN_DEV_LOGIN or admin)",
+        "--dev-login",
+        default=None,
+        help=(
+            "development-only X-Client-CN identity passed to the API without mTLS "
+            "(default: EIGN_DEV_LOGIN or EIGN_CLIENT_CN or admin when no certificate "
+            "authentication is configured)"
+        ),
+    )
+    parser.add_argument(
+        "--key",
+        type=Path,
+        help="client private key (PEM) for mTLS; must be used together with --cert",
+    )
+    parser.add_argument(
+        "--cert",
+        type=Path,
+        help="client certificate (PEM) for mTLS; must be used together with --key",
+    )
+    parser.add_argument(
+        "--pfx",
+        type=Path,
+        help=(
+            "PKCS#12/PFX container with the client certificate and private key; "
+            "password is read from EIGN_PFX_PASSWORD or prompted interactively"
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -1710,7 +1832,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.input.exists():
         parser.error(f"input file not found: {args.input}")
 
-    client = EignClient(args.api_url, args.login)
+    dev_login, ssl_context = _resolve_auth(args, parser)
+    client = EignClient(args.api_url, dev_login, ssl_context=ssl_context)
     return run_import(args.input, client, dry_run=args.dry_run)
 
 
