@@ -93,7 +93,6 @@ with search, filters and sorting mirrored in the query string.
 ```
 app/
 ├── layout.tsx              # session, shell, identity screens
-├── page.tsx                # redirect to /portfolio/summary
 ├── globals.css             # Tailwind 4 theme (light/dark)
 ├── api/[...path]/route.ts  # same-origin proxy to the Eign API
 ├── portfolio/summary/      # page, loading skeleton, error boundary

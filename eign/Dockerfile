@@ -80,7 +80,8 @@ COPY --from=web-build /web/.next/static ./web/.next/static
 
 # Apply pending migrations on startup, then start the backend and frontend.
 COPY eign/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
 ENTRYPOINT ["docker-entrypoint.sh"]
 
 EXPOSE 8080 3000
