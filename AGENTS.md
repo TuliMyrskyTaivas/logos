@@ -22,7 +22,8 @@ logos/
 ├── alembic/                   # Database migrations (Alembic)
 ├── alembic.ini                # Alembic configuration
 ├── docker-compose.yml         # PostgreSQL 18 service
-├── requirements.txt           # Python dependencies
+├── pyproject.toml             # uv workspace and Python dependencies
+├── uv.lock                    # locked Python dependencies
 ├── logos.erm.json             # Entity-relationship model (ERD)
 ├── README.md
 ├── ARCHITECTURE.md            # architecture, database schemas, HTTP APIs
@@ -33,8 +34,8 @@ logos/
     └── internal/generated/    # oapi-codegen generated code
 ```
 
-- **Stack:** Python 3.10+, PostgreSQL 18 (Docker), SQLAlchemy, Alembic,
-  pandas, NumPy, SciPy, openpyxl.
+- **Stack:** Python 3.14+ with uv, PostgreSQL 18 (Docker), SQLAlchemy, Alembic,
+  pandas, NumPy, openpyxl.
 - **ORM layer:** all tables live in the `logos` schema and are defined in
   `models.py` using `DeclarativeBase`.
 - **Migrations:** managed with Alembic (`alembic/versions/`).
@@ -69,11 +70,15 @@ bullion and investment coin quotes over HTTP:
 - Do not modify generated files (e.g. `logos.erm.json`,
   `logos.erm.layout.json`) by hand.
 - Do not commit secrets, credentials, or `.env` files.
-- After edits to Python code, run basedpyright (`python -m basedpyright` from
-  the repository root, using `pyrightconfig.json`) and ensure it reports no
-  errors or warnings. Also run the relevant checks (e.g.
-  `python -m compileall` or the existing test/CLI commands) to validate
-  changes.
+- Python dependencies are managed by uv as a workspace from `pyproject.toml`
+  and `uv.lock`; install the development environment with
+  `uv sync --all-packages --all-groups` from the repository root. Run Python
+  commands through `uv run` rather than activating `.venv` manually.
+- After edits to Python code, run basedpyright
+  (`uv run python -m basedpyright` from the repository root, using
+  `pyrightconfig.json`) and ensure it reports no errors or warnings. Also run
+  the relevant checks (e.g. `uv run python -m compileall` or the existing
+  test/CLI commands) to validate changes.
 - When working inside a subdirectory, always check for a local `AGENTS.md` first.
   If present, follow its instructions for that module before applying root-level rules.
 

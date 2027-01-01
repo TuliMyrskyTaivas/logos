@@ -1,0 +1,24 @@
+[project]
+name = "logos"
+version = "0.1.0"
+description = "Toolkit for fundamental analysis of Russian stock market companies"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic==1.20.1",
+    "numpy==2.5.5",
+    "openpyxl==3.1.5",
+    "pandas==3.1.2",
+    "psycopg2-binary==2.9.13",
+    "sqlalchemy==2.1.10",
+]
+
+[dependency-groups]
+dev = [
+    "basedpyright==1.40.3",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["mímir", "eign"]

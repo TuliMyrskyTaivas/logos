@@ -21,7 +21,8 @@ it.
 
 ## Stack
 
-- Python 3.10+, FastAPI, Uvicorn, pydantic v2, pydantic-settings.
+- Python 3.14+ (uv workspace), FastAPI, Uvicorn, pydantic v2,
+  pydantic-settings.
 - SQLAlchemy 2.0 — ORM models are shared from the root `models.py`
   (PostgreSQL schema `logos`).
 - PostgreSQL 18 (Docker, see root `docker-compose.yml`).
@@ -50,7 +51,7 @@ mímir/
 ├── tests/                  # pytest tests
 ├── certs/                  # server + client CA certificates (never commit)
 ├── Dockerfile              # build from the repository root
-├── requirements.txt
+├── pyproject.toml          # dependencies and dev group
 └── README.md
 ```
 
@@ -85,11 +86,15 @@ Tests live in `tests/` and run against a dedicated PostgreSQL database
 (`<POSTGRES_DB>_test`). The database is recreated and migrated with
 `alembic upgrade head` for each test session, so the schema matches production.
 
-Install dev dependencies and run pytest from the `mímir/` directory:
+Install the workspace environment once from the repository root, then run
+pytest from the `mímir/` directory:
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+# from the repository root
+uv sync --all-packages --all-groups
+
+# from mimir/
+uv run pytest
 ```
 
 Each test runs inside a transaction that is rolled back afterwards (sessions
@@ -99,6 +104,7 @@ database access to that transaction.
 ## Rules
 
 - Do not commit secrets, `.env` files, or certificates (`certs/`).
-- After edits to Python code, run basedpyright (`python -m basedpyright` from
+- After edits to Python code, run basedpyright
+  (`uv run python -m basedpyright` from
   the repository root) and ensure it reports no errors or warnings. Also run
-  `python -m compileall app` from the `mímir/` directory to validate syntax.
+  `uv run python -m compileall app` from the `mímir/` directory to validate syntax.

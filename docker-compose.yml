@@ -51,8 +51,9 @@ services:
   eign:
     image: registry.ice-castle.ru/eign:latest
     build:
-      context: ./eign
-      dockerfile: Dockerfile
+      # Build context is the repository root for the uv workspace.
+      context: .
+      dockerfile: eign/Dockerfile
       args:
         # Must match the nginx location prefix (EIGN_BASE_PATH=/eign).
         EIGN_BASE_PATH: "${EIGN_BASE_PATH:-/eign}"

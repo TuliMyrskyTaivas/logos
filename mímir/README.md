@@ -36,16 +36,21 @@ The request body mirrors the `add_financial_data` function in the root
 
 ## Development
 
+Install the workspace environment once from the repository root:
+
 ```bash
-python -m venv .venv
-.venv\Scripts\Activate.ps1      # Windows
-pip install -r requirements.txt
-uvicorn app.main:app --reload   # for local development
+uv sync --all-packages --all-groups
+```
+
+Then, from `mimir/`:
+
+```bash
+uv run uvicorn app.main:app --reload   # for local development
 ```
 
 Run the server directly (server TLS is enabled when
 `MIMIR_SERVER_CERT_FILE` and `MIMIR_SERVER_KEY_FILE` are set):
 
 ```bash
-python -m app.main
+uv run python -m app.main
 ```

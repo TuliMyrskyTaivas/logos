@@ -34,7 +34,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full repository layout.
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.14+
+- uv
 - Docker and Docker Compose
 - PostgreSQL client (optional, for direct DB access)
 - Node.js 20.9+ (for the Eign frontend)
@@ -65,13 +66,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full repository layout.
 4. **Install Python dependencies:**
 
    ```bash
-   pip install -r requirements.txt
+   uv sync --all-packages --all-groups
    ```
 
 5. **Run database migrations:**
 
    ```bash
-   alembic upgrade head
+   uv run alembic upgrade head
    ```
 
 ### Usage
@@ -79,7 +80,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full repository layout.
 #### Import IFRS Data from Excel
 
 ```bash
-python import_ifrs_from_excel.py reports.xlsx \
+uv run python import_ifrs_from_excel.py reports.xlsx \
   --company "ACME Corp" \
   --ticker ACME \
   --industry "Oil & Gas" \
@@ -92,16 +93,16 @@ The script parses all sheets in the Excel file, auto-detects income statement, b
 
 ```bash
 # Basic forecast for the next year after the last historical data point
-python performance_modeling.py "ACME Corp"
+uv run python performance_modeling.py "ACME Corp"
 
 # Forecast a specific year
-python performance_modeling.py --year 2027 "ACME Corp"
+uv run python performance_modeling.py --year 2027 "ACME Corp"
 
 # Verbose output with debug logging
-python performance_modeling.py --verbose "ACME Corp"
+uv run python performance_modeling.py --verbose "ACME Corp"
 
 # Dry run (does not save results)
-python performance_modeling.py --dry-run "ACME Corp"
+uv run python performance_modeling.py --dry-run "ACME Corp"
 ```
 
 The modeler loads historical data, extrapolates each metric linearly, applies all active scenarios, and outputs a comparison table including revenue, profit, margins, cash flow, breakeven revenue, safety margin, critical revenue drop, and required price increase for each scenario. Results are saved through the Mímir service (`--mimir-url` / `MIMIR_URL`), unless `--dry-run` is passed.
@@ -122,9 +123,11 @@ go run ./cmd/api
 Mímir is the FastAPI gateway to the Logos database, used by the CLI tools and other services. It listens on `0.0.0.0:8443` by default (`MIMIR_HOST`/`MIMIR_PORT`) and serves HTTPS with mTLS when `MIMIR_SERVER_CERT_FILE`, `MIMIR_SERVER_KEY_FILE` and `MIMIR_CLIENT_CA_FILE` are set. See `mímir/AGENTS.md` for the full list of `MIMIR_*` environment variables and [ARCHITECTURE.md](ARCHITECTURE.md#mímir) for the endpoints.
 
 ```bash
+# run once from the repository root
+uv sync --all-packages --all-groups
+
 cd mímir
-pip install -r requirements.txt
-python -m app.main
+uv run python -m app.main
 ```
 
 ### Eign
@@ -133,21 +136,22 @@ Eign manages a private investment portfolio: current valuation, asset allocation
 
 #### Run locally
 
-Prerequisites: PostgreSQL 18 on `localhost:5432` (see [Getting Started](#getting-started)), Python 3.10+ with the service requirements, and Node.js 20.9+ for the frontend. Commands are PowerShell; on bash/macOS replace `$env:NAME = "value"` with `export NAME=value`.
+Prerequisites: PostgreSQL 18 on `localhost:5432` (see [Getting Started](#getting-started)), Python 3.14+ with uv, and Node.js 20.9+ for the frontend. Commands are PowerShell; on bash/macOS replace `$env:NAME = "value"` with `export NAME=value`.
 
 ##### Backend
 
 ```powershell
+# From the repository root, install the workspace environment once:
+uv sync --all-packages --all-groups
+
 cd eign
-..\.venv\Scripts\Activate.ps1        # or activate your own virtualenv
-pip install -r requirements.txt
 
 # One-off: migrations run as the database superuser because they create the
 # `eign` schema and the eign_frontend/eign_backend roles. Credentials come from
 # the repository `.env` (POSTGRES_*, EIGN_FRONTEND_PASSWORD,
 # EIGN_BACKEND_PASSWORD); variables already present in the environment win, so
 # export them only to override the file.
-alembic upgrade head
+uv run alembic upgrade head
 
 # The API itself connects with the technical roles created above; their
 # passwords are the EIGN_FRONTEND_PASSWORD / EIGN_BACKEND_PASSWORD values.
@@ -155,7 +159,7 @@ $env:EIGN_DB_USER = "eign_frontend"
 $env:EIGN_DB_PASSWORD = "<EIGN_FRONTEND_PASSWORD>"
 $env:EIGN_DB_BACKEND_USER = "eign_backend"
 $env:EIGN_DB_BACKEND_PASSWORD = "<EIGN_BACKEND_PASSWORD>"
-python -m app.main
+uv run python -m app.main
 ```
 
 `alembic/env.py` loads the repository `.env` with `override=False`: real
@@ -183,10 +187,10 @@ therefore shows nothing, so keep the log:
 
 ```powershell
 # one terminal, log on screen and in the file
-python -m app.main *>&1 | Tee-Object -FilePath eign-backend.log
+uv run python -m app.main *>&1 | Tee-Object -FilePath eign-backend.log
 
 # or fully detached, then follow the file
-Start-Process -FilePath "..\.venv\Scripts\python.exe" -ArgumentList "-m","app.main" `
+Start-Process -FilePath "uv" -ArgumentList "run","python","-m","app.main" `
   -RedirectStandardOutput eign-backend.log -RedirectStandardError eign-backend.err
 Get-Content eign-backend.log, eign-backend.err -Wait -Tail 50
 ```
@@ -266,17 +270,18 @@ variable is not set, the script prompts for it interactively:
 
 ```powershell
 cd eign
-..\.venv\Scripts\python.exe import_vtb_broker_report.py `
+uv run python import_vtb_broker_report.py `
   --input ..\2025.xlsx --api-url https://host/eign/api `
   --cert client.crt --key client.key
 
 $env:EIGN_PFX_PASSWORD = "..."
-..\.venv\Scripts\python.exe import_alpha_broker_report.py `
+uv run python import_alpha_broker_report.py `
   --input ..\alpha-2025.xlsx --api-url https://host/eign/api --pfx client.pfx
 ```
 
 `--key` and `--cert` must be specified together and cannot be combined with
-`--pfx`.
+`--pfx`. PFX authentication needs the optional `pfx` extra of Eign
+(`uv sync --package eign --extra pfx`) unless the dev environment is installed.
 
 **Local development.** Without certificate options the scripts use `--dev-login`
 (default identity: `EIGN_DEV_LOGIN`, then `EIGN_CLIENT_CN`, then `admin`) and
@@ -284,16 +289,15 @@ send `X-Client-CN`/`X-SSL-Client-Verify` as before; it cannot be combined with
 certificate authentication. The default `--api-url` is `http://127.0.0.1:8080`:
 
 ```powershell
-..\.venv\Scripts\python.exe import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
-..\.venv\Scripts\python.exe import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
+uv run python import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
+uv run python import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
 ```
 
 #### Tests
 
 ```bash
 cd eign
-pip install -r requirements-dev.txt
-pytest
+uv run pytest
 ```
 
 Each run recreates a dedicated `<POSTGRES_DB>_eign_test` database, applies the

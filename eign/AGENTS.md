@@ -13,7 +13,8 @@ income, goals, monthly portfolio valuations and performance/risk metrics.
 
 Stack:
 
-- **Backend:** Python 3.10+, FastAPI, SQLAlchemy 2.0, PostgreSQL 18 schema
+- **Backend:** Python 3.14+ (uv workspace), FastAPI, SQLAlchemy 2.0,
+  PostgreSQL 18 schema
   `eign`, Alembic migrations with separate version table
   `alembic_version_eign`.
 - **Frontend:** Next.js App Router + TypeScript + Tailwind + shadcn-style
@@ -203,24 +204,27 @@ flows consistent when extending this logic.
 
 ## Common commands and verification
 
-Run from `eign/` unless noted:
+The uv workspace environment is created once from the repository root with
+`uv sync --all-packages --all-groups`. Run commands from `eign/` unless noted
+through `uv run`:
 
 ```bash
 # apply migrations (needs POSTGRES_* and EIGN_* role passwords from root .env)
-python -m alembic upgrade head
+uv run alembic upgrade head
 
 # backend tests (PostgreSQL must be running)
-python -m pytest tests -q
-python -m basedpyright
-python -m compileall -q app tests
+uv run pytest tests -q
+uv run python -m basedpyright
+uv run python -m compileall -q app tests
 
 # regenerate contract / frontend types
-python scripts/export_openapi.py
+uv run python scripts/export_openapi.py
 cd web && npm run api:types && npm run typecheck
 
-# imports (idempotent; dry-run first)
-python import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
-python import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
+# imports (idempotent; dry-run first; cryptography is in the dev group,
+# and available as optional extra `pfx` for non-dev environments)
+uv run python import_vtb_broker_report.py --input ..\2025.xlsx --dry-run
+uv run python import_alpha_broker_report.py --input ..\alpha-2025.xlsx --dry-run
 ```
 
 Don't edit generated migration history; add a new Alembic revision for every

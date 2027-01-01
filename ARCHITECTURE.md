@@ -19,7 +19,8 @@ logos/
 ├── alembic/                   # Database migrations (Alembic)
 ├── alembic.ini                # Alembic configuration
 ├── docker-compose.yml         # PostgreSQL 18 + Mímir services
-├── requirements.txt           # Python dependencies
+├── pyproject.toml             # uv workspace and Python dependencies
+├── uv.lock                    # locked Python dependencies
 ├── logos.erm.json             # Entity-relationship model (ERD)
 ├── README.md
 ├── mímir/                     # Python (FastAPI) gateway to the database
@@ -27,7 +28,7 @@ logos/
 │   ├── app/                   # FastAPI application (routers, schemas)
 │   ├── certs/                 # mTLS certificates (never commit)
 │   ├── Dockerfile             # multi-stage Docker build
-│   └── requirements.txt
+│   └── pyproject.toml
 ├── gûldvegt/                  # Go HTTP service for precious metals quotes
 │   ├── api/openapi.yaml       # OpenAPI 3.2 specification
 │   ├── cmd/api/main.go        # echo server entry point
@@ -46,8 +47,7 @@ logos/
     ├── alembic/               # own migration chain (schema `eign`)
     ├── tests/                 # pytest suite
     ├── alembic.ini
-    ├── requirements.txt
-    └── requirements-dev.txt
+    └── pyproject.toml
 ```
 
 ## Database Schema
@@ -281,7 +281,7 @@ with a tax rate), income plan/fact and portfolio goals. Requirements are in
 
 ### How it is built
 
-- **FastAPI** service (Python 3.10+): SQLAlchemy 2.0, pydantic v2, Alembic,
+- **FastAPI** service (Python 3.14+): SQLAlchemy 2.0, pydantic v2, Alembic,
   APScheduler.
 - **Own schema `eign`** in the shared Logos database with a **separate
   migration chain** (version table `alembic_version_eign`), so it never

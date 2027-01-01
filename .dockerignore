@@ -23,3 +23,15 @@ mímir/certs/*.csr
 mímir/certs/*.key
 mímir/certs/*.pem
 mímir/certs/*.srl
+
+# Eign frontend artifacts and local configuration (built inside the Dockerfile)
+eign/web/node_modules
+eign/web/.next
+eign/web/.env*.local
+
+# Eign development-only files not needed in the runtime image
+eign/tests
+eign/scripts
+eign/api
+eign/*.md
+eign/import_*_broker_report.py
