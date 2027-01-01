@@ -29,6 +29,10 @@ class Board:
     market: str
     unit: str
     currency: str
+    history_from: date | None = None
+    history_till: date | None = None
+    is_primary: bool = False
+    is_traded: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,13 +176,28 @@ def _record_date(value: object) -> date | None:
         return None
 
 
+def _board_from_row(row: dict[str, Any]) -> Board:
+    return Board(
+        secid=str(row["secid"]),
+        boardid=str(row["boardid"]),
+        engine=str(row.get("engine") or "stock"),
+        market=str(row.get("market") or "shares"),
+        unit=str(row.get("unit") or ""),
+        currency=str(row.get("currencyid") or "RUB"),
+        history_from=_record_date(row.get("history_from")),
+        history_till=_record_date(row.get("history_till")),
+        is_primary=row.get("is_primary") == 1,
+        is_traded=row.get("is_traded") == 1,
+    )
+
+
 def _security_details(
     identifier: str,
     fetcher: TextFetcher,
     base_url: str,
     *,
     require_exact: bool = False,
-) -> tuple[str, Board, Decimal | None] | None:
+) -> tuple[str, Board, list[Board], Decimal | None] | None:
     secid = resolve_secid(identifier, fetcher, base_url, require_exact=require_exact)
     if secid is None:
         return None
@@ -189,21 +208,14 @@ def _security_details(
             "?iss.meta=off&iss.only=boards,description"
         )
     )
-    board_row = _pick_board(
-        _records(details, "boards"), allow_untraded=require_exact
-    )
+    board_rows = _records(details, "boards")
+    board_row = _pick_board(board_rows, allow_untraded=require_exact)
     if board_row is None:
         return None
 
-    board = Board(
-        secid=str(board_row["secid"]),
-        boardid=str(board_row["boardid"]),
-        engine=str(board_row.get("engine") or "stock"),
-        market=str(board_row.get("market") or "shares"),
-        unit=str(board_row.get("unit") or ""),
-        currency=str(board_row.get("currencyid") or "RUB"),
-    )
-    return board.secid, board, _face_value(_records(details, "description"))
+    boards = [_board_from_row(row) for row in board_rows]
+    board = _board_from_row(board_row)
+    return board.secid, board, boards, _face_value(_records(details, "description"))
 
 
 def _history_url(
@@ -225,37 +237,87 @@ def _history_url(
     return url
 
 
-def fetch_history(
-    identifier: str,
+def _interval_covered(
+    start: date, end: date, intervals: list[tuple[date, date]]
+) -> bool:
+    """Return whether every date in [start, end] is covered by the intervals."""
+    cursor = start
+    for interval_start, interval_end in sorted(intervals):
+        if interval_end < cursor:
+            continue
+        if interval_start > cursor:
+            return False
+        cursor = max(cursor, interval_end + timedelta(days=1))
+        if cursor > end:
+            return True
+    return cursor > end
+
+
+def _history_boards(
+    primary: Board,
+    boards: list[Board],
     *,
-    fetcher: TextFetcher = fetch_text,
-    base_url: str = DEFAULT_BASE_URL,
     date_from: date,
     date_to: date,
-    require_exact: bool = False,
-) -> list[HistoricalQuote]:
-    """Return daily closes of a MOEX security for a date range, oldest first.
+) -> list[Board]:
+    """Pick boards whose history covers the requested date range, best first.
 
-    Bonds quoted as a percentage of their face value are converted to a price
-    per unit, using the historical `FACEVALUE` from the history row when it is
-    available and the issue description as a fallback.
+    MOEX can move a security from one board to another (for example, private
+    funds from TQIF to TQBR). The current primary board then has no history for
+    the earlier period, so historical boards covering the range are merged in.
     """
-    resolved = _security_details(
-        identifier, fetcher, base_url, require_exact=require_exact
-    )
-    if resolved is None:
-        return []
-    secid, board, description_face = resolved
-    if secid != board.secid:
-        board = Board(
-            secid=secid,
-            boardid=board.boardid,
-            engine=board.engine,
-            market=board.market,
-            unit=board.unit,
-            currency=board.currency,
+    candidates = [
+        board
+        for board in boards
+        if board.engine == primary.engine
+        and board.market == primary.market
+        and board.unit == primary.unit
+        and (board.history_from is None or board.history_from <= date_to)
+        and (board.history_till is None or board.history_till >= date_from)
+    ]
+    if not candidates:
+        return [primary]
+
+    def priority(board: Board) -> tuple[int, int, int, int, int, str]:
+        known_full = (
+            board.history_from is not None
+            and board.history_from <= date_from
+            and board.history_till is not None
+            and board.history_till >= date_to
+        )
+        return (
+            0 if board.is_primary and board.is_traded else 1,
+            0 if board.is_traded else 1,
+            0 if known_full else 1,
+            0 if board.is_primary else 1,
+            0 if board.history_from is not None and board.history_till is not None else 1,
+            board.boardid,
         )
 
+    candidates.sort(key=priority)
+    covered: list[tuple[date, date]] = []
+    selected: list[Board] = []
+    for board in candidates:
+        clipped_start = max(date_from, board.history_from or date_from)
+        clipped_end = min(date_to, board.history_till or date_to)
+        if clipped_start > clipped_end:
+            continue
+        if _interval_covered(clipped_start, clipped_end, covered):
+            continue
+        selected.append(board)
+        covered.append((clipped_start, clipped_end))
+    return selected or [primary]
+
+
+def _fetch_board_history(
+    board: Board,
+    *,
+    fetcher: TextFetcher,
+    base_url: str,
+    date_from: date,
+    date_to: date,
+    description_face: Decimal | None,
+) -> list[HistoricalQuote]:
     quotes: dict[date, HistoricalQuote] = {}
     start = 0
     for _ in range(MAX_HISTORY_PAGES):
@@ -293,6 +355,60 @@ def fetch_history(
         start += len(records)
         if total is None or start >= total:
             break
+    return [quotes[key] for key in sorted(quotes)]
+
+
+def fetch_history(
+    identifier: str,
+    *,
+    fetcher: TextFetcher = fetch_text,
+    base_url: str = DEFAULT_BASE_URL,
+    date_from: date,
+    date_to: date,
+    require_exact: bool = False,
+) -> list[HistoricalQuote]:
+    """Return daily closes of a MOEX security for a date range, oldest first.
+
+    Bonds quoted as a percentage of their face value are converted to a price
+    per unit, using the historical `FACEVALUE` from the history row when it is
+    available and the issue description as a fallback. If the security moved
+    between boards, quotes from every board covering the requested range are
+    merged with the current primary board taking precedence.
+    """
+    resolved = _security_details(
+        identifier, fetcher, base_url, require_exact=require_exact
+    )
+    if resolved is None:
+        return []
+    secid, primary_board, boards, description_face = resolved
+    history_boards = _history_boards(
+        primary_board, boards, date_from=date_from, date_to=date_to
+    )
+
+    quotes: dict[date, HistoricalQuote] = {}
+    for board in history_boards:
+        if secid != board.secid:
+            board = Board(
+                secid=secid,
+                boardid=board.boardid,
+                engine=board.engine,
+                market=board.market,
+                unit=board.unit,
+                currency=board.currency,
+                history_from=board.history_from,
+                history_till=board.history_till,
+                is_primary=board.is_primary,
+                is_traded=board.is_traded,
+            )
+        for quote in _fetch_board_history(
+            board,
+            fetcher=fetcher,
+            base_url=base_url,
+            date_from=date_from,
+            date_to=date_to,
+            description_face=description_face,
+        ):
+            quotes.setdefault(quote.date, quote)
 
     return [quotes[key] for key in sorted(quotes)]
 
@@ -361,7 +477,7 @@ def fetch_quote(
     resolved = _security_details(identifier, fetcher, base_url)
     if resolved is None:
         return None
-    _secid, board, face_value = resolved
+    _secid, board, _boards, face_value = resolved
 
     marketdata = _records(
         json.loads(

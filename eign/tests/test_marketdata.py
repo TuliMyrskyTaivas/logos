@@ -305,6 +305,93 @@ def test_moex_history_follows_the_cursor_pagination() -> None:
     assert any("start=2" in url for url in calls)
 
 
+def test_moex_history_merges_boards_when_a_security_moves_from_tqif() -> None:
+    fetcher = FakeFetcher(
+        {
+            "iss/securities.json?q=RU000A104172": {
+                "securities": _table(
+                    ["secid", "isin", "is_traded"],
+                    [["RU000A104172", "RU000A104172", 1]],
+                )
+            },
+            "/iss/securities/RU000A104172.json": {
+                "boards": _table(
+                    [
+                        "secid",
+                        "boardid",
+                        "market",
+                        "engine",
+                        "is_traded",
+                        "is_primary",
+                        "currencyid",
+                        "unit",
+                        "history_from",
+                        "history_till",
+                    ],
+                    [
+                        [
+                            "RU000A104172",
+                            "TQBR",
+                            "shares",
+                            "stock",
+                            1,
+                            1,
+                            "RUB",
+                            "M",
+                            "2026-06-22",
+                            "2026-12-30",
+                        ],
+                        [
+                            "RU000A104172",
+                            "TQIF",
+                            "shares",
+                            "stock",
+                            0,
+                            0,
+                            "RUB",
+                            "M",
+                            "2021-12-30",
+                            "2026-06-19",
+                        ],
+                    ],
+                ),
+                "description": _table(["name", "title", "value"], []),
+            },
+            "/boards/TQIF/securities/RU000A104172.json": {
+                "history": _table(
+                    ["TRADEDATE", "CLOSE", "LEGALCLOSEPRICE"],
+                    [
+                        ["2025-01-31", 1729],
+                        ["2026-06-19", 1110],
+                    ],
+                )
+            },
+            "/boards/TQBR/securities/RU000A104172.json": {
+                "history": _table(
+                    ["TRADEDATE", "CLOSE", "LEGALCLOSEPRICE"],
+                    [["2026-06-22", 1120]],
+                )
+            },
+        }
+    )
+
+    quotes = moex.fetch_history(
+        "RU000A104172",
+        fetcher=fetcher,
+        date_from=date(2025, 1, 1),
+        date_to=date(2026, 7, 31),
+        require_exact=True,
+    )
+    assert [quote.date for quote in quotes] == [
+        date(2025, 1, 31),
+        date(2026, 6, 19),
+        date(2026, 6, 22),
+    ]
+    assert quotes[0].price == Decimal("1729.00000000")
+    assert any("/boards/TQIF/" in url for url in fetcher.calls)
+    assert any("/boards/TQBR/" in url for url in fetcher.calls)
+
+
 def test_moex_history_requires_an_exact_isin_match() -> None:
     fetcher = FakeFetcher(
         {
