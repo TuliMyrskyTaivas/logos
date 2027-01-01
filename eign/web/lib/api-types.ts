@@ -678,9 +678,8 @@ export interface components {
             /**
              * Unit
              * @description Unit of the quantity.
-             * @enum {string}
              */
-            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin";
+            unit: string;
             /**
              * Avgpurchaseprice
              * @description Weighted average cost per unit, or null.
@@ -753,9 +752,8 @@ export interface components {
             /**
              * Unit
              * @description Unit of the quantity.
-             * @enum {string}
              */
-            unit: "share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin";
+            unit: string;
             /**
              * Quantity
              * @description Initial quantity.
@@ -848,7 +846,7 @@ export interface components {
             /** Name */
             name?: string | null;
             /** Unit */
-            unit?: ("share" | "bond" | "unit" | "RUB" | "g" | "oz" | "coin") | null;
+            unit?: string | null;
             /**
              * Quantity
              * @description Only for positions without trades.
@@ -1182,6 +1180,17 @@ export interface components {
             plannedAmount?: number | null;
             /** Actualamount */
             actualAmount?: number | null;
+            /**
+             * Cashassetid
+             * @description CASH position credited by an actual income payment. When omitted, the only CASH position with the matching custodian and currency is used.
+             */
+            cashAssetId?: number | null;
+            /**
+             * Creditcash
+             * @description Create the linked INCOME_SETTLEMENT CASH trade for actualAmount. Set to false when cash movements are imported separately.
+             * @default true
+             */
+            creditCash: boolean;
             /** Note */
             note?: string | null;
         };
@@ -1379,6 +1388,12 @@ export interface components {
              */
             actualAmount?: number | null;
             /**
+             * Creditcash
+             * @description Whether actual income is automatically mirrored to a CASH row.
+             * @default true
+             */
+            creditCash: boolean;
+            /**
              * Note
              * @description Free-form note.
              */
@@ -1471,6 +1486,11 @@ export interface components {
             plannedAmount?: number | null;
             /** Actualamount */
             actualAmount?: number | null;
+            /**
+             * Cashassetid
+             * @description CASH position credited by the actual income payment.
+             */
+            cashAssetId?: number | null;
             /** Note */
             note?: string | null;
         };
@@ -1524,7 +1544,7 @@ export interface components {
             value: number;
             /**
              * Flow
-             * @description Net invested money in the period (positive = bought, negative = sold).
+             * @description Net external cash flow in the period (positive = deposit, negative = withdrawal).
              */
             flow: number;
             /**
@@ -1571,7 +1591,7 @@ export interface components {
             finalValue?: number | null;
             /**
              * Contributions
-             * @description Money invested during the period.
+             * @description Money deposited during the period.
              */
             contributions: number;
             /**
@@ -1581,7 +1601,7 @@ export interface components {
             withdrawals: number;
             /**
              * Income
-             * @description Income received during the period (in the base currency).
+             * @description Income received during the period (informational; it is already included in cash balances and therefore in portfolio value).
              * @default 0
              */
             income: number;
@@ -1977,6 +1997,27 @@ export interface components {
              */
             currency: string;
             /**
+             * Traderole
+             * @description Role of the trade or cash movement.
+             * @enum {string}
+             */
+            tradeRole: "TRADE" | "OPENING_BALANCE" | "REDEMPTION" | "TRANSFER" | "CONVERSION" | "SPLIT_CREDIT" | "TAX_REBALANCE" | "DEPOSIT" | "WITHDRAWAL" | "TRADE_SETTLEMENT" | "INCOME_SETTLEMENT" | "CASH_FEE" | "CASH_TAX" | "CASH_CONVERSION" | "CASH_TRANSFER" | "CASH_ADJUSTMENT";
+            /**
+             * Affectscashflow
+             * @description Whether the trade is an external cash flow for TWR/XIRR.
+             */
+            affectsCashFlow: boolean;
+            /**
+             * Linkedtradeid
+             * @description Source security trade for a cash settlement row.
+             */
+            linkedTradeId?: number | null;
+            /**
+             * Linkedincomeid
+             * @description Income row credited by a cash settlement row.
+             */
+            linkedIncomeId?: number | null;
+            /**
              * Note
              * @description Free-form note.
              */
@@ -2039,6 +2080,32 @@ export interface components {
              * @description Defaults to the position currency; a different one is rejected.
              */
             currency?: string | null;
+            /**
+             * Traderole
+             * @description Role of the trade. Non-CASH trades default to TRADE; CASH trades default to DEPOSIT (BUY) or WITHDRAWAL (SELL).
+             */
+            tradeRole?: ("TRADE" | "OPENING_BALANCE" | "REDEMPTION" | "TRANSFER" | "CONVERSION" | "SPLIT_CREDIT" | "TAX_REBALANCE" | "DEPOSIT" | "WITHDRAWAL" | "TRADE_SETTLEMENT" | "INCOME_SETTLEMENT" | "CASH_FEE" | "CASH_TAX" | "CASH_CONVERSION" | "CASH_TRANSFER" | "CASH_ADJUSTMENT") | null;
+            /**
+             * Settlementassetid
+             * @description CASH position used to settle a security trade. When omitted, the only CASH position with the same custodian and currency is used.
+             */
+            settlementAssetId?: number | null;
+            /**
+             * Createcashsettlement
+             * @description Create the linked CASH settlement for security trades. Set to false only when cash movements are imported separately.
+             * @default true
+             */
+            createCashSettlement: boolean;
+            /**
+             * Linkedtradeid
+             * @description Source security trade for a manually created cash row.
+             */
+            linkedTradeId?: number | null;
+            /**
+             * Linkedincomeid
+             * @description Income row credited by a manually created cash row.
+             */
+            linkedIncomeId?: number | null;
             /** Note */
             note?: string | null;
         };
@@ -2229,6 +2296,11 @@ export interface components {
             fee?: number | null;
             /** Currency */
             currency?: string | null;
+            /**
+             * Traderole
+             * @description New role; affects_cash_flow is derived from it.
+             */
+            tradeRole?: ("TRADE" | "OPENING_BALANCE" | "REDEMPTION" | "TRANSFER" | "CONVERSION" | "SPLIT_CREDIT" | "TAX_REBALANCE" | "DEPOSIT" | "WITHDRAWAL" | "TRADE_SETTLEMENT" | "INCOME_SETTLEMENT" | "CASH_FEE" | "CASH_TAX" | "CASH_CONVERSION" | "CASH_TRANSFER" | "CASH_ADJUSTMENT") | null;
             /** Note */
             note?: string | null;
         };
@@ -2899,6 +2971,8 @@ export interface operations {
                 tradeType?: ("BUY" | "SELL") | null;
                 dateFrom?: string | null;
                 dateTo?: string | null;
+                /** @description Include technical cash settlement/valuation rows. By default only user-facing trades and CASH deposits/withdrawals are returned. */
+                includeTechnical?: boolean;
                 sortBy?: ("tradeDate" | "tradeType" | "quantity" | "price" | "fee") | null;
                 sortDir?: "asc" | "desc";
                 limit?: number | null;

@@ -77,6 +77,7 @@ export function AssetForm({
 
   const selectedClass = classes.find((item) => String(item.id) === form.assetClassId);
   const isMetal = selectedClass?.code === METAL_CLASS;
+  const isCash = selectedClass?.code === "CASH";
   const isCoin = isMetal && form.metalForm === "COIN";
   const isPaperMetal = isMetal && form.metalForm === "PAPER";
   const metalUnitValue = metalUnit(form.metalForm);
@@ -100,6 +101,15 @@ export function AssetForm({
   function handleClassChange(value: string) {
     const nextClass = classes.find((item) => String(item.id) === value);
     setForm((previous) => {
+      if (nextClass?.code === "CASH") {
+        return {
+          ...previous,
+          assetClassId: value,
+          unit: previous.currency || "RUB",
+          ticker: "",
+          isin: "",
+        };
+      }
       if (nextClass?.code !== METAL_CLASS) {
         return { ...previous, assetClassId: value };
       }
@@ -181,7 +191,7 @@ export function AssetForm({
     const payload = {
       assetClassId,
       name,
-      unit: isMetal ? metalUnitValue : form.unit,
+      unit: isMetal ? metalUnitValue : isCash ? currency : form.unit,
       currency: isMetal ? "RUB" : currency,
       ticker: isMetal ? (isPaperMetal ? ticker?.toUpperCase() ?? null : null) : ticker,
       isin: isMetal ? null : text(form.isin),
@@ -296,38 +306,53 @@ export function AssetForm({
           </>
         ) : (
           <>
-            <Field label="Ticker" htmlFor="asset-ticker" hint="Used to fetch MOEX quotes.">
-              <Input
-                id="asset-ticker"
-                value={form.ticker}
-                onChange={(event) => update("ticker", event.target.value)}
-              />
-            </Field>
-            <Field label="ISIN" htmlFor="asset-isin" hint="Optional, searched on MOEX first.">
-              <Input
-                id="asset-isin"
-                value={form.isin}
-                onChange={(event) => update("isin", event.target.value)}
-              />
-            </Field>
-            <Field label="Unit" htmlFor="asset-unit">
-              <Select
-                id="asset-unit"
-                value={form.unit}
-                onChange={(event) => update("unit", event.target.value as AssetUnit)}
-              >
-                {UNITS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Currency" htmlFor="asset-currency">
+            {!isCash ? (
+              <>
+                <Field label="Ticker" htmlFor="asset-ticker" hint="Used to fetch MOEX quotes.">
+                  <Input
+                    id="asset-ticker"
+                    value={form.ticker}
+                    onChange={(event) => update("ticker", event.target.value)}
+                  />
+                </Field>
+                <Field label="ISIN" htmlFor="asset-isin" hint="Optional, searched on MOEX first.">
+                  <Input
+                    id="asset-isin"
+                    value={form.isin}
+                    onChange={(event) => update("isin", event.target.value)}
+                  />
+                </Field>
+                <Field label="Unit" htmlFor="asset-unit">
+                  <Select
+                    id="asset-unit"
+                    value={form.unit}
+                    onChange={(event) => update("unit", event.target.value as AssetUnit)}
+                  >
+                    {UNITS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {unit}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </>
+            ) : null}
+            <Field
+              label="Currency"
+              htmlFor="asset-currency"
+              hint={isCash ? "Also used as the cash unit; one CASH position per broker and currency." : undefined}
+            >
               <Input
                 id="asset-currency"
                 value={form.currency}
-                onChange={(event) => update("currency", event.target.value.toUpperCase())}
+                onChange={(event) => {
+                  const value = event.target.value.toUpperCase();
+                  setForm((previous) => ({
+                    ...previous,
+                    currency: value,
+                    ...(isCash ? { unit: value } : {}),
+                  }));
+                }}
                 maxLength={3}
               />
             </Field>

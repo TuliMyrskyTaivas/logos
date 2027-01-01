@@ -82,6 +82,7 @@ def _trade(
             "tradeDate": "2026-01-15",
             "quantity": quantity,
             "price": price,
+            "createCashSettlement": False,
         },
     )
     assert response.status_code == 201, response.text

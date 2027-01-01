@@ -85,9 +85,20 @@ eign/
 - **Positions (`assets`)** store current `quantity` and
   `avg_purchase_price`, which are derived from trades (weighted average
   cost). Never treat them as independent manual values when trades exist.
+- **Full-account accounting:** the portfolio consists of securities and CASH
+  positions (one per custodian + currency). Only external money movements
+  (`CASH` trades with roles `DEPOSIT`/`WITHDRAWAL`, plus external in-kind
+  `TRANSFER`) have `affects_cash_flow = true`. Security trades and internal
+  cash rows (`TRADE_SETTLEMENT`, `INCOME_SETTLEMENT`, fees/taxes/conversions/
+  adjustments) are internal. Manual non-CASH trades (`TRADE`, `REDEMPTION`)
+  require a funded CASH account (`settlementAssetId` or the unique CASH with
+  the same custodian and currency) and create a linked `TRADE_SETTLEMENT`
+  row; `createCashSettlement = false` is reserved for importers managing cash
+  rows separately. Actual income credits/debits a linked `INCOME_SETTLEMENT`
+  CASH row automatically.
 - **Trades (`trades`)** are `BUY`/`SELL`; fees affect cost/proceeds.
   `recalculate_position()` replays trades in chronological order and
-  validates that sales do not exceed held quantity.
+  validates that sales (or CASH withdrawals) do not exceed held quantity.
 - **Current valuation** (`GET /portfolio/summary`,
   `app/valuation.py:value_portfolio`):
   - uses latest price from `prices` with `price_date <= as_of`, else
@@ -107,15 +118,33 @@ eign/
   day of the previous month** (via the SBER trading calendar, with a
   last-weekday fallback). Snapshots are skipped for empty portfolios and
   when total is zero with unpriced positions.
+- **Broker importers** (`import_vtb_broker_report.py`,
+  `import_alpha_broker_report.py`) work in full-account mode:
+  - create/reuse one CASH asset per `(custodian, currency)`;
+  - import opening cash balance, all cash-flow rows and reconcile closing
+    balances; informational VTB special-REPO rows are skipped;
+  - security trades use `createCashSettlement = false` and all security roles
+    are internal (`TRADE`, `OPENING_BALANCE`, `REDEMPTION`, etc.);
+  - actual income is created with `creditCash = false` and credited by a
+    separate `INCOME_SETTLEMENT` cash row from the report; the flag is stored
+    in `income_plan_fact.credit_cash`, so later edits to imported income do
+    not create a duplicate cash credit;
+  - Alfa promotional payments remain external cash deposits;
+  - VTB/Alpha balance discrepancies create `CASH_ADJUSTMENT` with a warning;
+  - the backfill request includes closing cash quantities for CASH assets;
+  - `GET /trades` returns only user-facing roles (`TRADE`, `DEPOSIT`,
+    `WITHDRAWAL`) by default; importers and asset locking pass
+    `includeTechnical=true` to see technical settlement rows.
 - **Performance** (`GET /portfolio/performance`):
-  - trades are cash flows from the portfolio point of view: BUY positive
-    (investment), SELL negative (withdrawal);
-  - actual income is added to period value (reinvested) for TWR and is a
-    positive investor flow for XIRR;
-  - TWR per period: `(V_t + income_t − net_flow_t) / V_{t−1} − 1`;
-  - flows only include trades with `affects_cash_flow = true`;
+  - snapshots value both securities and CASH; external flows are
+    `affects_cash_flow = true` trades: CASH `DEPOSIT` positive,
+    `WITHDRAWAL` negative (and external in-kind transfers);
+  - actual income is already inside CASH balances and snapshot values, so it
+    is informational only and is NOT added to TWR/XIRR/simple return again;
+  - TWR per period: `(V_t − net_external_flow_t) / V_{t−1} − 1`;
+  - XIRR uses initial value, external flows and final value only;
   - actual income of month M is attributed to the period ending at the start
-    of M+1; rates use latest known rate at snapshot date.
+    of M+1 for display; rates use latest known rate at snapshot date.
 
 ## Historical valuation backfill
 
@@ -145,12 +174,15 @@ Rules:
      month-end where the reconstructed quantity was positive.
 3. **Date grid:** the last MOEX trading day of each month. The calendar is
    derived from MOEX ISS history of `SBER`. `cutoff = min(dateTo, today)`.
-4. **Assets included:** all of the user's assets with a non-empty ISIN and
-   available MOEX history, with quantities reconstructed from trades at each
-   grid date. Assets without ISIN (e.g. gold `GLDRUB_TOM`) or without MOEX
-   history are excluded and returned in `skippedAssets` with reasons
-   (`no_isin`, `no_moex_history`, `unsupported_instrument`, ...). Months with
-   no priced position are returned in `skippedMonths`.
+4. **Assets included:** all CASH assets (valued at 1 in their currency from
+   the reconstructed cash balance, no ISIN/MOEX history required) plus all
+   other user assets with a non-empty ISIN and available MOEX history, with
+   quantities reconstructed from trades at each grid date. Non-CASH assets
+   without ISIN (e.g. gold `GLDRUB_TOM`) or without MOEX history are excluded
+   and returned in `skippedAssets` with reasons (`no_isin`,
+   `no_moex_history`, `unsupported_instrument`, ...). Months with no priced
+   position are returned in `skippedMonths`; a month with only CASH is a
+   valid snapshot.
 5. **Prices/rates:** MOEX monthly closes are upserted into `prices` with
    `source = 'moex'`; historical CBR fiat rates (when a non-RUB currency is
    needed) are upserted with `source = 'cbr'`, `instrument_type = 'currency'`.
@@ -169,11 +201,11 @@ Rules:
    quantities, with a 300 s HTTP timeout. Import remains idempotent; a
    backfill failure makes the CLI exit code 1 after reporting the error.
 
-Known limitation: TWR uses all cash-flow-affecting trades, while backfill only
-values assets with ISIN + MOEX history. Excluded assets (gold, foreign
-securities without MOEX history, REITs before their MOEX history starts) can
-therefore create artificial TWR moves. Keep the asset set in snapshots and
-flows consistent when extending this logic.
+Known limitation: backfill values CASH assets and assets with ISIN + MOEX
+history. Other excluded assets (gold, foreign securities without MOEX
+history, REITs before their MOEX history starts) can still create artificial
+TWR moves. Keep the asset set in snapshots and flows consistent when
+extending this logic.
 
 ## Corporate actions and technical trades
 
@@ -182,10 +214,17 @@ flows consistent when extending this logic.
   `ratio_to`, `note`.
 - `trades` has technical fields:
   - `trade_role` (`TRADE`, `OPENING_BALANCE`, `REDEMPTION`, `TRANSFER`,
-    `CONVERSION`, `SPLIT_CREDIT`, `TAX_REBALANCE`);
+    `CONVERSION`, `SPLIT_CREDIT`, `TAX_REBALANCE`, plus cash roles
+    `DEPOSIT`, `WITHDRAWAL`, `TRADE_SETTLEMENT`, `INCOME_SETTLEMENT`,
+    `CASH_FEE`, `CASH_TAX`, `CASH_CONVERSION`, `CASH_TRANSFER`,
+    `CASH_ADJUSTMENT`);
   - `affects_quantity` — include in quantity/cost replay;
   - `affects_cash_flow` — include in TWR/XIRR flows;
-  - `corporate_action_id` — optional link to the action.
+  - `corporate_action_id` — optional link to the action;
+  - `linked_trade_id` — technical cash row linked to the source security trade
+    (cascade delete);
+  - `linked_income_id` — technical cash row linked to the actual income
+    payment (set null on delete).
 - `app/holdings.py` replays corporate actions before trades on the same date:
   `quantity *= ratio_to / ratio_from`; cost basis is unchanged, so average
   price per unit is adjusted. Trades with `affects_quantity = false` are

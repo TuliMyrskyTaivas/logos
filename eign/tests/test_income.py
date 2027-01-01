@@ -33,8 +33,10 @@ def test_create_list_update_delete(
     client: TestClient,
     admin: dict[str, str],
     asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="REIT A", assetClassId=3, unit="unit")
+    cash_factory()
 
     created = _income(
         client,
@@ -120,8 +122,10 @@ def test_income_years_lists_distinct_years_newest_first(
     client: TestClient,
     admin: dict[str, str],
     asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="SBER")
+    cash_factory()
     _income(client, admin, assetId=asset["id"], month="2023-05-10", actualAmount=100)
     _income(client, admin, assetId=asset["id"], month="2025-01-10", plannedAmount=200)
     _income(client, admin, assetId=asset["id"], month="2024-03-10", actualAmount=50)
@@ -135,9 +139,11 @@ def test_summary_groups_months_and_converts_currency(
     client: TestClient,
     admin: dict[str, str],
     asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     rub_asset = asset_factory(name="SBER")
     usd_asset = asset_factory(name="AAPL", currency="USD")
+    cash_factory()
 
     _income(client, admin, assetId=rub_asset["id"], month="2026-01-10", plannedAmount=1000, actualAmount=900)
     _income(client, admin, assetId=rub_asset["id"], month="2026-02-10", incomeType="coupon", plannedAmount=500)
@@ -174,8 +180,10 @@ def test_dashboard_shows_year_to_date_income(
     client: TestClient,
     admin: dict[str, str],
     asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="SBER", quantity=10, currentPrice=100)
+    cash_factory()
     _income(
         client,
         admin,
@@ -193,9 +201,11 @@ def test_dashboard_shows_year_to_date_income(
 def test_income_is_included_in_performance(
     client: TestClient,
     admin: dict[str, str],
+    cash_factory: Callable[..., dict[str, Any]],
     db_session: Session,
 ) -> None:
     client.get("/auth/me", headers=admin)
+    cash_factory()
     user = db_session.query(User).filter(User.login == "alice").one()
     for day, total in (("2026-01-01", "1000"), ("2026-02-01", "1050")):
         db_session.add(
@@ -209,13 +219,16 @@ def test_income_is_included_in_performance(
         )
     db_session.flush()
 
-    assert _income(client, admin, month="2026-01-05", actualAmount=50, incomeType="other").status_code == 201
+    created = _income(
+        client, admin, month="2026-01-05", actualAmount=50, incomeType="other"
+    )
+    assert created.status_code == 201, created.text
 
     body = client.get("/portfolio/performance", headers=admin).json()
     assert body["income"] == 50.0
     assert body["contributions"] == 0.0
-    assert body["twr"] == 0.1
-    assert body["simpleReturn"] == 0.1
+    assert body["twr"] == 0.05
+    assert body["simpleReturn"] == 0.05
 
 def test_income_can_be_paged_filtered_and_sorted(
     client: TestClient,
@@ -273,3 +286,157 @@ def test_income_can_be_paged_filtered_and_sorted(
     ).json()
     assert searched["total"] == 1
     assert searched["items"][0]["note"] == "beta"
+
+
+def test_actual_income_credits_linked_cash_account(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+
+    created = _income(
+        client,
+        admin,
+        assetId=asset["id"],
+        month="2026-01-15",
+        actualAmount=1000,
+    )
+    assert created.status_code == 201, created.text
+    income_id = created.json()["id"]
+
+    trades = client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json()
+    assert len(trades) == 1
+    credit = trades[0]
+    assert credit["tradeRole"] == "INCOME_SETTLEMENT"
+    assert credit["tradeType"] == "BUY"
+    assert credit["quantity"] == 1000
+    assert credit["price"] == 1
+    assert credit["affectsCashFlow"] is False
+    assert credit["linkedIncomeId"] == income_id
+    assert credit["tradeDate"] == "2026-01-01"
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 1000
+
+    updated = client.patch(
+        f"/income/{income_id}",
+        headers=admin,
+        json={"actualAmount": 1200, "month": "2026-02-10"},
+    )
+    assert updated.status_code == 200, updated.text
+    trades = client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json()
+    assert len(trades) == 1
+    assert trades[0]["quantity"] == 1200
+    assert trades[0]["tradeDate"] == "2026-02-01"
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 1200
+
+    cleared = client.patch(
+        f"/income/{income_id}",
+        headers=admin,
+        json={"actualAmount": None, "plannedAmount": 500},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 0
+    assert client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json() == []
+
+    deleted = client.delete(f"/income/{income_id}", headers=admin)
+    assert deleted.status_code == 204
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 0
+
+
+def test_actual_income_requires_cash_account(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    response = _income(
+        client, admin, assetId=asset["id"], actualAmount=100
+    )
+    assert response.status_code == 422
+    assert "CASH" in response.json()["detail"]
+
+
+def test_income_can_remove_actual_amount_from_cash(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+    created = _income(
+        client,
+        admin,
+        assetId=asset["id"],
+        month="2026-01-15",
+        plannedAmount=1000,
+        actualAmount=500,
+    )
+    assert created.status_code == 201, created.text
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 500
+    # Updating planned amount only keeps the existing cash credit.
+    updated = client.patch(
+        f"/income/{created.json()['id']}", headers=admin, json={"plannedAmount": 900}
+    )
+    assert updated.status_code == 200, updated.text
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 500
+    # Removing the actual amount also removes the linked cash credit.
+    removed = client.patch(
+        f"/income/{created.json()['id']}", headers=admin, json={"actualAmount": None}
+    )
+    assert removed.status_code == 200, removed.text
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 0
+
+
+def test_income_can_skip_automatic_cash_credit(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+    created = _income(
+        client,
+        admin,
+        assetId=asset["id"],
+        month="2026-01-15",
+        actualAmount=1000,
+        creditCash=False,
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["creditCash"] is False
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 0
+    assert client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json() == []
+
+    # Editing an imported/manual no-cash income must not create a cash credit.
+    updated = client.patch(
+        f"/income/{body['id']}",
+        headers=admin,
+        json={"note": "edited", "actualAmount": 1200},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["actualAmount"] == 1200
+    assert updated.json()["creditCash"] is False
+    assert client.get(f"/assets/{cash['id']}", headers=admin).json()["quantity"] == 0
+    assert client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json() == []
+
+    cash_asset_forbidden = client.patch(
+        f"/income/{body['id']}",
+        headers=admin,
+        json={"cashAssetId": cash["id"]},
+    )
+    assert cash_asset_forbidden.status_code == 422

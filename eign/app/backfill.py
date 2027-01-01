@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -23,6 +24,7 @@ from .models import Asset as AssetModel
 from .models import Price as PriceModel
 from .models import Trade as TradeModel
 from .valuation import (
+    CASH_CLASS_CODE,
     Instrument,
     convert_to_base,
     instrument_of,
@@ -107,8 +109,9 @@ class BackfillSummary:
 @dataclass(frozen=True)
 class _AssetHistory:
     asset: AssetModel
-    instrument: Instrument
+    instrument: Instrument | None
     quotes: list[moex.HistoricalQuote]
+    is_cash: bool = False
 
 
 def _month_start(value: date) -> date:
@@ -251,9 +254,11 @@ def backfill_valuations(
 ) -> BackfillSummary:
     """Build monthly valuation snapshots from historical MOEX prices.
 
-    The report period is `[date_from, date_to]`. Only months of this report
-    are backfilled; for each report position the range starts with the month
-    of its first appearance in Eign and ends with the report end when the
+    CASH assets are valued at face value (1 in their currency) from the
+    reconstructed trade balance and do not require ISIN/MOEX history. The
+    report period is `[date_from, date_to]`. Only months of this report are
+    backfilled; for each report position the range starts with the month of
+    its first appearance in Eign and ends with the report end when the
     position still exists there (`closing_quantity > 0`), otherwise with the
     last month-end when the reconstructed quantity was positive.
     """
@@ -384,6 +389,17 @@ def backfill_valuations(
         if not held:
             continue
 
+        if asset.asset_class.code == CASH_CLASS_CODE:
+            histories.append(
+                _AssetHistory(
+                    asset=asset,
+                    instrument=None,
+                    quotes=[],
+                    is_cash=True,
+                )
+            )
+            continue
+
         isin = (asset.isin or "").strip().upper()
         if not isin:
             skipped_assets.append(
@@ -409,17 +425,27 @@ def backfill_valuations(
             continue
 
         if isin not in history_by_isin:
-            try:
-                history_by_isin[isin] = moex.fetch_history(
-                    isin,
-                    fetcher=text_fetcher,
-                    base_url=settings.moex_url,
-                    date_from=history_start,
-                    date_to=history_end,
-                    require_exact=True,
+            last_error: Exception | None = None
+            for attempt in range(3):
+                try:
+                    history_by_isin[isin] = moex.fetch_history(
+                        isin,
+                        fetcher=text_fetcher,
+                        base_url=settings.moex_url,
+                        date_from=history_start,
+                        date_to=history_end,
+                        require_exact=True,
+                    )
+                    last_error = None
+                    break
+                except Exception as exc:  # noqa: BLE001 - retry transient network errors
+                    last_error = exc
+                    if attempt < 2:
+                        time.sleep(0.5 * (attempt + 1))
+            if last_error is not None:
+                logger.warning(
+                    "MOEX history failed for %s (%s): %s", asset.name, isin, last_error
                 )
-            except Exception as exc:  # noqa: BLE001 - one asset must not stop the run
-                logger.warning("MOEX history failed for %s (%s): %s", asset.name, isin, exc)
                 history_by_isin[isin] = None
         daily_quotes = history_by_isin[isin]
         if not daily_quotes:
@@ -451,6 +477,8 @@ def backfill_valuations(
     prices_stored = 0
     stored_price_keys: set[tuple[str, date]] = set()
     for history_item in histories:
+        if history_item.is_cash or history_item.instrument is None:
+            continue
         instrument = history_item.instrument
         for quote in history_item.quotes:
             key = (instrument.identifier, quote.date)
@@ -470,20 +498,32 @@ def backfill_valuations(
 
     required_currencies: set[str] = {base}
     for history_item in histories:
+        if history_item.is_cash:
+            required_currencies.add(history_item.asset.currency.strip().upper())
+            continue
         for quote in history_item.quotes:
             required_currencies.add(quote.currency.strip().upper())
 
     rates_stored = 0
     if required_currencies - {"RUB"}:
         for snapshot_day in grid_day_list:
-            try:
-                rates = cbr.fetch_rates(
-                    fetcher=text_fetcher,
-                    base_url=settings.cbr_url,
-                    as_of=snapshot_day,
-                )
-            except Exception as exc:  # noqa: BLE001 - try other dates and currencies
-                logger.warning("CBR rates failed for %s: %s", snapshot_day, exc)
+            rates = None
+            last_error = None
+            for attempt in range(3):
+                try:
+                    rates = cbr.fetch_rates(
+                        fetcher=text_fetcher,
+                        base_url=settings.cbr_url,
+                        as_of=snapshot_day,
+                    )
+                    last_error = None
+                    break
+                except Exception as exc:  # noqa: BLE001 - retry transient network errors
+                    last_error = exc
+                    if attempt < 2:
+                        time.sleep(0.5 * (attempt + 1))
+            if last_error is not None:
+                logger.warning("CBR rates failed for %s: %s", snapshot_day, last_error)
                 continue
             if rates is None:
                 continue
@@ -526,14 +566,19 @@ def backfill_valuations(
             quantity = quantity_on(events, actions, snapshot_day)
             if quantity <= 0:
                 continue
-            quote = _latest_quote(history_item.quotes, snapshot_day)
-            if quote is None:
-                unpriced_assets += 1
-                continue
-            value = quantity * quote.price
+            if history_item.is_cash:
+                value = quantity
+                value_currency = asset.currency
+            else:
+                quote = _latest_quote(history_item.quotes, snapshot_day)
+                if quote is None:
+                    unpriced_assets += 1
+                    continue
+                value = quantity * quote.price
+                value_currency = quote.currency
             value_base = convert_to_base(
                 value,
-                quote.currency.strip().upper(),
+                value_currency.strip().upper(),
                 base,
                 rates_map,
             )

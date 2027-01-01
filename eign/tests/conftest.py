@@ -215,6 +215,27 @@ def asset_factory(
 
 
 @pytest.fixture()
+def cash_factory(
+    client: TestClient, admin: dict[str, str]
+) -> Callable[..., dict[str, Any]]:
+    """Create a CASH position through the API and return the response body."""
+
+    def create(**overrides: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "assetClassId": 4,
+            "name": "Cash RUB",
+            "unit": "RUB",
+            "currency": "RUB",
+        }
+        payload.update(overrides)
+        response = client.post("/assets", headers=admin, json=payload)
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    return create
+
+
+@pytest.fixture()
 def db_session(session_factory: sessionmaker[Session]) -> Generator[Session, None, None]:
     """A session on the per-test transaction for direct database assertions."""
     session = session_factory()

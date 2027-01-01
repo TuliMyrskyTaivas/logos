@@ -429,6 +429,17 @@ paths:
             format: date
           - type: 'null'
           title: Dateto
+      - name: includeTechnical
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include technical cash settlement/valuation rows. By default only user-facing trades
+            and CASH deposits/withdrawals are returned.
+          default: false
+          title: Includetechnical
+        description: Include technical cash settlement/valuation rows. By default only user-facing trades
+          and CASH deposits/withdrawals are returned.
       - name: sortBy
         in: query
         required: false
@@ -1435,14 +1446,6 @@ components:
           description: Units held; derived from trades.
         unit:
           type: string
-          enum:
-          - share
-          - bond
-          - unit
-          - RUB
-          - g
-          - oz
-          - coin
           title: Unit
           description: Unit of the quantity.
         avgPurchasePrice:
@@ -1526,14 +1529,6 @@ components:
           description: Position name.
         unit:
           type: string
-          enum:
-          - share
-          - bond
-          - unit
-          - RUB
-          - g
-          - oz
-          - coin
           title: Unit
           description: Unit of the quantity.
         quantity:
@@ -1660,14 +1655,6 @@ components:
         unit:
           anyOf:
           - type: string
-            enum:
-            - share
-            - bond
-            - unit
-            - RUB
-            - g
-            - oz
-            - coin
           - type: 'null'
           title: Unit
         quantity:
@@ -2086,6 +2073,19 @@ components:
             minimum: 0.0
           - type: 'null'
           title: Actualamount
+        cashAssetId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cashassetid
+          description: CASH position credited by an actual income payment. When omitted, the only CASH
+            position with the matching custodian and currency is used.
+        creditCash:
+          type: boolean
+          title: Creditcash
+          description: Create the linked INCOME_SETTLEMENT CASH trade for actualAmount. Set to false when
+            cash movements are imported separately.
+          default: true
         note:
           anyOf:
           - type: string
@@ -2317,6 +2317,11 @@ components:
           - type: 'null'
           title: Actualamount
           description: Actual amount received.
+        creditCash:
+          type: boolean
+          title: Creditcash
+          description: Whether actual income is automatically mirrored to a CASH row.
+          default: true
         note:
           anyOf:
           - type: string
@@ -2473,6 +2478,12 @@ components:
             minimum: 0.0
           - type: 'null'
           title: Actualamount
+        cashAssetId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cashassetid
+          description: CASH position credited by the actual income payment.
         note:
           anyOf:
           - type: string
@@ -2528,7 +2539,7 @@ components:
         flow:
           type: number
           title: Flow
-          description: Net invested money in the period (positive = bought, negative = sold).
+          description: Net external cash flow in the period (positive = deposit, negative = withdrawal).
         returnPct:
           anyOf:
           - type: number
@@ -2582,7 +2593,7 @@ components:
         contributions:
           type: number
           title: Contributions
-          description: Money invested during the period.
+          description: Money deposited during the period.
         withdrawals:
           type: number
           title: Withdrawals
@@ -2590,7 +2601,8 @@ components:
         income:
           type: number
           title: Income
-          description: Income received during the period (in the base currency).
+          description: Income received during the period (informational; it is already included in cash
+            balances and therefore in portfolio value).
           default: 0.0
         simpleReturn:
           anyOf:
@@ -3025,6 +3037,43 @@ components:
           type: string
           title: Currency
           description: Trade currency.
+        tradeRole:
+          type: string
+          enum:
+          - TRADE
+          - OPENING_BALANCE
+          - REDEMPTION
+          - TRANSFER
+          - CONVERSION
+          - SPLIT_CREDIT
+          - TAX_REBALANCE
+          - DEPOSIT
+          - WITHDRAWAL
+          - TRADE_SETTLEMENT
+          - INCOME_SETTLEMENT
+          - CASH_FEE
+          - CASH_TAX
+          - CASH_CONVERSION
+          - CASH_TRANSFER
+          - CASH_ADJUSTMENT
+          title: Traderole
+          description: Role of the trade or cash movement.
+        affectsCashFlow:
+          type: boolean
+          title: Affectscashflow
+          description: Whether the trade is an external cash flow for TWR/XIRR.
+        linkedTradeId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Linkedtradeid
+          description: Source security trade for a cash settlement row.
+        linkedIncomeId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Linkedincomeid
+          description: Income row credited by a cash settlement row.
         note:
           anyOf:
           - type: string
@@ -3047,6 +3096,8 @@ components:
       - amount
       - fee
       - currency
+      - tradeRole
+      - affectsCashFlow
       - createdAt
       title: Trade
       description: A registered buy or sell transaction.
@@ -3102,6 +3153,55 @@ components:
           - type: 'null'
           title: Currency
           description: Defaults to the position currency; a different one is rejected.
+        tradeRole:
+          anyOf:
+          - type: string
+            enum:
+            - TRADE
+            - OPENING_BALANCE
+            - REDEMPTION
+            - TRANSFER
+            - CONVERSION
+            - SPLIT_CREDIT
+            - TAX_REBALANCE
+            - DEPOSIT
+            - WITHDRAWAL
+            - TRADE_SETTLEMENT
+            - INCOME_SETTLEMENT
+            - CASH_FEE
+            - CASH_TAX
+            - CASH_CONVERSION
+            - CASH_TRANSFER
+            - CASH_ADJUSTMENT
+          - type: 'null'
+          title: Traderole
+          description: Role of the trade. Non-CASH trades default to TRADE; CASH trades default to DEPOSIT
+            (BUY) or WITHDRAWAL (SELL).
+        settlementAssetId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Settlementassetid
+          description: CASH position used to settle a security trade. When omitted, the only CASH position
+            with the same custodian and currency is used.
+        createCashSettlement:
+          type: boolean
+          title: Createcashsettlement
+          description: Create the linked CASH settlement for security trades. Set to false only when cash
+            movements are imported separately.
+          default: true
+        linkedTradeId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Linkedtradeid
+          description: Source security trade for a manually created cash row.
+        linkedIncomeId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Linkedincomeid
+          description: Income row credited by a manually created cash row.
         note:
           anyOf:
           - type: string
@@ -3382,6 +3482,29 @@ components:
             pattern: ^[A-Z]{3}$
           - type: 'null'
           title: Currency
+        tradeRole:
+          anyOf:
+          - type: string
+            enum:
+            - TRADE
+            - OPENING_BALANCE
+            - REDEMPTION
+            - TRANSFER
+            - CONVERSION
+            - SPLIT_CREDIT
+            - TAX_REBALANCE
+            - DEPOSIT
+            - WITHDRAWAL
+            - TRADE_SETTLEMENT
+            - INCOME_SETTLEMENT
+            - CASH_FEE
+            - CASH_TAX
+            - CASH_CONVERSION
+            - CASH_TRANSFER
+            - CASH_ADJUSTMENT
+          - type: 'null'
+          title: Traderole
+          description: New role; affects_cash_flow is derived from it.
         note:
           anyOf:
           - type: string

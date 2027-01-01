@@ -138,6 +138,7 @@ def _add_trade(
             "tradeDate": trade_date,
             "quantity": quantity,
             "price": price,
+            "createCashSettlement": False,
         },
     )
     assert response.status_code == 201, response.text
@@ -416,3 +417,204 @@ def test_backfill_validates_the_position_owner(
         },
     )
     assert response.status_code == 404
+
+
+def _add_cash_trade(
+    client: TestClient,
+    headers: dict[str, str],
+    asset_id: int,
+    *,
+    trade_type: str = "BUY",
+    trade_date: str,
+    amount: float,
+) -> None:
+    response = client.post(
+        "/trades",
+        headers=headers,
+        json={
+            "assetId": asset_id,
+            "tradeType": trade_type,
+            "tradeDate": trade_date,
+            "amount": amount,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+
+def test_backfill_includes_cash_position_without_isin(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+    db_session: Session,
+    monkeypatch: Any,
+) -> None:
+    isin = "RU0009029540"
+    sber = asset_factory(name="SBER", isin=isin)
+    cash = cash_factory(name="Cash RUB")
+    _add_trade(
+        client, admin, sber["id"], trade_type="BUY", trade_date="2022-01-10",
+        quantity=10, price=200,
+    )
+    _add_cash_trade(
+        client, admin, cash["id"], trade_date="2022-01-10", amount=5000
+    )
+    client.get("/auth/me", headers=admin)
+
+    fetcher = BackfillFetcher(
+        isin=isin,
+        secid="SBER",
+        history=[{"date": "2022-01-31", "close": 250}],
+    )
+    monkeypatch.setattr("app.backfill.make_fetcher", lambda timeout: fetcher)
+
+    response = client.post(
+        "/valuations/backfill",
+        headers=admin,
+        json={
+            "dateFrom": "2022-01-01",
+            "dateTo": "2022-01-31",
+            "positions": [
+                {"assetId": sber["id"], "closingQuantity": 10},
+                {"assetId": cash["id"], "closingQuantity": 5000},
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["totalValue"] for item in body["snapshots"]] == [7500.0]
+    assert body["skippedAssets"] == []
+    assert body["pricesStored"] == 1
+
+    snapshot = db_session.execute(
+        select(Valuation).order_by(Valuation.valuation_date)
+    ).scalar_one()
+    items = {
+        item.asset_class_id: item.value
+        for item in db_session.execute(
+            select(ValuationItem).where(
+                ValuationItem.valuation_id == snapshot.id
+            )
+        ).scalars()
+    }
+    assert items[1] == Decimal("2500")
+    assert items[4] == Decimal("5000")
+
+
+def test_backfill_keeps_months_with_only_cash(
+    client: TestClient,
+    admin: dict[str, str],
+    cash_factory: Callable[..., dict[str, Any]],
+    db_session: Session,
+    monkeypatch: Any,
+) -> None:
+    cash = cash_factory(name="Cash RUB")
+    _add_cash_trade(
+        client, admin, cash["id"], trade_date="2022-01-10", amount=5000
+    )
+    _add_cash_trade(
+        client,
+        admin,
+        cash["id"],
+        trade_type="SELL",
+        trade_date="2022-02-10",
+        amount=1000,
+    )
+    client.get("/auth/me", headers=admin)
+
+    fetcher = BackfillFetcher(
+        isin="RU0009029540",
+        secid="SBER",
+        history=[
+            {"date": "2022-01-31", "close": 100},
+            {"date": "2022-02-28", "close": 100},
+            {"date": "2022-03-31", "close": 100},
+        ],
+    )
+    monkeypatch.setattr("app.backfill.make_fetcher", lambda timeout: fetcher)
+
+    response = client.post(
+        "/valuations/backfill",
+        headers=admin,
+        json={
+            "dateFrom": "2022-01-01",
+            "dateTo": "2022-03-31",
+            "positions": [{"assetId": cash["id"], "closingQuantity": 4000}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["valuationDate"] for item in body["snapshots"]] == [
+        "2022-01-31",
+        "2022-02-28",
+        "2022-03-31",
+    ]
+    assert [item["totalValue"] for item in body["snapshots"]] == [
+        5000.0,
+        4000.0,
+        4000.0,
+    ]
+    assert body["skippedAssets"] == []
+    assert body["pricesStored"] == 0
+    assert body["ratesStored"] == 0
+
+    items = db_session.execute(select(ValuationItem)).scalars().all()
+    assert len(items) == 3
+    assert all(item.asset_class_id == 4 for item in items)
+    assert [item.value for item in items] == [
+        Decimal("5000"),
+        Decimal("4000"),
+        Decimal("4000"),
+    ]
+
+
+def test_backfill_converts_foreign_cash_with_cbr_rates(
+    client: TestClient,
+    admin: dict[str, str],
+    cash_factory: Callable[..., dict[str, Any]],
+    db_session: Session,
+    monkeypatch: Any,
+) -> None:
+    cash = cash_factory(name="Cash USD", currency="USD", unit="RUB")
+    _add_cash_trade(
+        client, admin, cash["id"], trade_date="2022-01-10", amount=100
+    )
+    client.get("/auth/me", headers=admin)
+
+    cbr_xml = """<?xml version="1.0" encoding="windows-1251"?>
+    <ValCurs Date="31.01.2022" name="Foreign Currency Market">
+      <Valute ID="R01235">
+        <NumCode>840</NumCode>
+        <CharCode>USD</CharCode>
+        <Nominal>1</Nominal>
+        <Name>Доллар США</Name>
+        <Value>77,7730</Value>
+      </Valute>
+    </ValCurs>"""
+    fetcher = BackfillFetcher(
+        isin="RU0009029540",
+        secid="SBER",
+        history=[{"date": "2022-01-31", "close": 100}],
+        cbr_xml=cbr_xml,
+    )
+    monkeypatch.setattr("app.backfill.make_fetcher", lambda timeout: fetcher)
+
+    response = client.post(
+        "/valuations/backfill",
+        headers=admin,
+        json={
+            "dateFrom": "2022-01-01",
+            "dateTo": "2022-01-31",
+            "positions": [{"assetId": cash["id"], "closingQuantity": 100}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["snapshots"][0]["totalValue"] == 7777.3
+    assert body["pricesStored"] == 0
+    assert body["ratesStored"] == 1
+    rate = db_session.execute(
+        select(Price).where(Price.instrument == "USD", Price.source == "cbr")
+    ).scalar_one()
+    assert rate.price_date == date(2022, 1, 31)
+    assert rate.price == Decimal("77.773")

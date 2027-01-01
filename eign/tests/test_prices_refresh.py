@@ -193,6 +193,7 @@ def test_refresh_fetches_bullion_and_coin_quotes_from_guldvegt(
                 "tradeDate": "2026-01-15",
                 "quantity": weight,
                 "price": 6500,
+                "createCashSettlement": False,
             },
         )
         assert trade.status_code == 201, trade.text

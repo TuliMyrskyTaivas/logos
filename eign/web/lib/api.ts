@@ -21,6 +21,7 @@ import {
   type Trade,
   type TradePage,
   type TradePlan,
+  type TradeRole,
   type TradeSortField,
   type TradeType,
   type UserRecord,
@@ -64,6 +65,7 @@ export type {
   TradePlan,
   TradePlanCreate,
   TradePlanUpdate,
+  TradeRole,
   TradeSortField,
   TradeType,
   TradeUpdate,
@@ -143,7 +145,7 @@ export function fetchAssetsPage(
 }
 
 export function fetchTrades(identity: Identity): Promise<Trade[]> {
-  return request<Trade[]>(identity, "/trades");
+  return request<Trade[]>(identity, "/trades?includeTechnical=true");
 }
 
 export type TradesPageQuery = {
@@ -153,6 +155,7 @@ export type TradesPageQuery = {
   tradeType?: TradeType;
   dateFrom?: string;
   dateTo?: string;
+  includeTechnical?: boolean;
   sortBy?: TradeSortField;
   sortDir?: SortDirection;
 };

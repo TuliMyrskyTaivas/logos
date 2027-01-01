@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-table";
 import { useCallback, useMemo } from "react";
 
-import type { Asset, Trade, TradeSortField, TradeType } from "@/lib/types";
+import type { Asset, Trade, TradeRole, TradeSortField, TradeType } from "@/lib/types";
 import { formatDate, formatMoney, formatQuantity } from "@/lib/format";
 import type { PageSize, SortDirection } from "@/lib/pagination";
 import { useTableQuery } from "@/lib/use-table-query";
@@ -29,6 +29,30 @@ import {
 
 const columnHelper = createColumnHelper<Trade>();
 
+const USER_ROLES: ReadonlySet<TradeRole> = new Set(["TRADE", "DEPOSIT", "WITHDRAWAL"]);
+const ROLE_LABELS: Record<TradeRole, string> = {
+  TRADE: "Trade",
+  DEPOSIT: "Deposit",
+  WITHDRAWAL: "Withdrawal",
+  OPENING_BALANCE: "Opening balance",
+  REDEMPTION: "Redemption",
+  TRANSFER: "Transfer",
+  CONVERSION: "Conversion",
+  SPLIT_CREDIT: "Split credit",
+  TAX_REBALANCE: "Tax rebalance",
+  TRADE_SETTLEMENT: "Trade settlement",
+  INCOME_SETTLEMENT: "Income credit",
+  CASH_FEE: "Fee",
+  CASH_TAX: "Tax",
+  CASH_CONVERSION: "FX conversion",
+  CASH_TRANSFER: "Cash transfer",
+  CASH_ADJUSTMENT: "Adjustment",
+};
+
+function isTechnicalRole(role: TradeRole): boolean {
+  return !USER_ROLES.has(role);
+}
+
 export function TradesTable({
   trades,
   total,
@@ -40,6 +64,7 @@ export function TradesTable({
   tradeType,
   dateFrom,
   dateTo,
+  includeTechnical,
   sortBy,
   sortDir,
   onEdit,
@@ -55,6 +80,7 @@ export function TradesTable({
   tradeType: "" | TradeType;
   dateFrom: string;
   dateTo: string;
+  includeTechnical: boolean;
   sortBy: TradeSortField;
   sortDir: SortDirection;
   onEdit: (trade: Trade) => void;
@@ -92,6 +118,27 @@ export function TradesTable({
                 <div className="text-xs text-muted-foreground">{asset.assetClassCode}</div>
               ) : null}
             </div>
+          );
+        },
+        enableSorting: false,
+      }),
+      columnHelper.accessor("tradeRole", {
+        header: "Role",
+        cell: (info) => {
+          const role = info.getValue();
+          const technical = isTechnicalRole(role);
+          return (
+            <span
+              title={role}
+              className={cn(
+                "rounded-full px-2 py-0.5 text-xs font-medium",
+                technical
+                  ? "bg-muted text-muted-foreground"
+                  : "bg-primary/10 text-foreground",
+              )}
+            >
+              {ROLE_LABELS[role] ?? role}
+            </span>
           );
         },
         enableSorting: false,
@@ -162,6 +209,11 @@ export function TradesTable({
         header: "",
         cell: (info) => {
           const trade = info.row.original;
+          if (isTechnicalRole(trade.tradeRole)) {
+            return (
+              <div className="text-right text-xs text-muted-foreground">Technical</div>
+            );
+          }
           return (
             <div className="flex justify-end gap-1">
               <Button size="sm" onClick={() => onEdit(trade)}>
@@ -203,7 +255,8 @@ export function TradesTable({
     assetId.length > 0 ||
     tradeType.length > 0 ||
     dateFrom.length > 0 ||
-    dateTo.length > 0;
+    dateTo.length > 0 ||
+    includeTechnical;
 
   return (
     <div className="space-y-3">
@@ -256,6 +309,20 @@ export function TradesTable({
               replaceQuery({ to: event.target.value || null, page: null })
             }
           />
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-sm text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={includeTechnical}
+            onChange={(event) =>
+              replaceQuery({
+                technical: event.target.checked ? "1" : null,
+                page: null,
+              })
+            }
+            className="h-4 w-4 cursor-pointer rounded border-border accent-primary"
+          />
+          <span>Show technical rows</span>
         </label>
       </div>
 

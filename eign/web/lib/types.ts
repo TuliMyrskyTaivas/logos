@@ -16,6 +16,7 @@ export type AssetSortField = "name" | "assetClassCode" | "quantity";
 export type Trade = components["schemas"]["Trade"];
 export type TradePage = components["schemas"]["TradePage"];
 export type TradeType = NonNullable<Trade["tradeType"]>;
+export type TradeRole = NonNullable<Trade["tradeRole"]>;
 export type TradeSortField = "tradeDate" | "tradeType" | "quantity" | "price" | "fee";
 export type TradeCreate = components["schemas"]["TradeCreate"];
 export type TradeUpdate = components["schemas"]["TradeUpdate"];

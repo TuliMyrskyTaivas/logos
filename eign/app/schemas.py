@@ -7,9 +7,27 @@ from pydantic import BaseModel, Field
 
 UserRole = Literal["admin", "user"]
 TradeType = Literal["BUY", "SELL"]
+TradeRole = Literal[
+    "TRADE",
+    "OPENING_BALANCE",
+    "REDEMPTION",
+    "TRANSFER",
+    "CONVERSION",
+    "SPLIT_CREDIT",
+    "TAX_REBALANCE",
+    "DEPOSIT",
+    "WITHDRAWAL",
+    "TRADE_SETTLEMENT",
+    "INCOME_SETTLEMENT",
+    "CASH_FEE",
+    "CASH_TAX",
+    "CASH_CONVERSION",
+    "CASH_TRANSFER",
+    "CASH_ADJUSTMENT",
+]
 PlanStatus = Literal["planned", "executed", "cancelled"]
 PlanStatusInput = Literal["planned", "cancelled"]
-AssetUnit = Literal["share", "bond", "unit", "RUB", "g", "oz", "coin"]
+AssetUnit = str
 MetalForm = Literal["BULLION", "COIN", "PAPER"]
 PriceInstrumentType = Literal["ticker", "isin", "metal", "currency"]
 IncomeType = Literal["dividend", "coupon", "interest", "other"]
@@ -213,6 +231,16 @@ class Trade(BaseModel):
     )
     fee: float = Field(description="Commission paid.")
     currency: str = Field(description="Trade currency.")
+    tradeRole: TradeRole = Field(description="Role of the trade or cash movement.")
+    affectsCashFlow: bool = Field(
+        description="Whether the trade is an external cash flow for TWR/XIRR."
+    )
+    linkedTradeId: int | None = Field(
+        default=None, description="Source security trade for a cash settlement row."
+    )
+    linkedIncomeId: int | None = Field(
+        default=None, description="Income row credited by a cash settlement row."
+    )
     note: str | None = Field(default=None, description="Free-form note.")
     createdAt: datetime = Field(description="Creation timestamp.")
 
@@ -257,6 +285,35 @@ class TradeCreate(BaseModel):
         pattern=CURRENCY_PATTERN,
         description="Defaults to the position currency; a different one is rejected.",
     )
+    tradeRole: TradeRole | None = Field(
+        default=None,
+        description=(
+            "Role of the trade. Non-CASH trades default to TRADE; CASH trades "
+            "default to DEPOSIT (BUY) or WITHDRAWAL (SELL)."
+        ),
+    )
+    settlementAssetId: int | None = Field(
+        default=None,
+        description=(
+            "CASH position used to settle a security trade. When omitted, the "
+            "only CASH position with the same custodian and currency is used."
+        ),
+    )
+    createCashSettlement: bool = Field(
+        default=True,
+        description=(
+            "Create the linked CASH settlement for security trades. Set to false "
+            "only when cash movements are imported separately."
+        ),
+    )
+    linkedTradeId: int | None = Field(
+        default=None,
+        description="Source security trade for a manually created cash row.",
+    )
+    linkedIncomeId: int | None = Field(
+        default=None,
+        description="Income row credited by a manually created cash row.",
+    )
     note: str | None = Field(default=None, max_length=512)
 
 
@@ -272,6 +329,9 @@ class TradeUpdate(BaseModel):
     )
     fee: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
+    tradeRole: TradeRole | None = Field(
+        default=None, description="New role; affects_cash_flow is derived from it."
+    )
     note: str | None = Field(default=None, max_length=512)
 
 
@@ -701,7 +761,10 @@ class MonthlyPerformance(BaseModel):
     periodDate: date = Field(description="Snapshot date closing the period.")
     value: float = Field(description="Portfolio value at that date.")
     flow: float = Field(
-        description="Net invested money in the period (positive = bought, negative = sold)."
+        description=(
+            "Net external cash flow in the period "
+            "(positive = deposit, negative = withdrawal)."
+        )
     )
     returnPct: float | None = Field(
         default=None, description="Time-weighted return of the period, or null."
@@ -717,10 +780,14 @@ class Performance(BaseModel):
     periodEnd: date | None = Field(default=None, description="Last snapshot date.")
     initialValue: float | None = Field(default=None, description="Value at the first snapshot.")
     finalValue: float | None = Field(default=None, description="Value at the last snapshot.")
-    contributions: float = Field(description="Money invested during the period.")
+    contributions: float = Field(description="Money deposited during the period.")
     withdrawals: float = Field(description="Money withdrawn during the period.")
     income: float = Field(
-        default=0.0, description="Income received during the period (in the base currency)."
+        default=0.0,
+        description=(
+            "Income received during the period (informational; it is already "
+            "included in cash balances and therefore in portfolio value)."
+        ),
     )
     simpleReturn: float | None = Field(
         default=None, description="Simple return over the whole period."
@@ -753,6 +820,10 @@ class IncomePlanFact(BaseModel):
         default=None, description="Planned amount after income tax."
     )
     actualAmount: float | None = Field(default=None, description="Actual amount received.")
+    creditCash: bool = Field(
+        default=True,
+        description="Whether actual income is automatically mirrored to a CASH row.",
+    )
     note: str | None = Field(default=None, description="Free-form note.")
 
 
@@ -778,6 +849,20 @@ class IncomeCreate(BaseModel):
     )
     plannedAmount: float | None = Field(default=None, ge=0)
     actualAmount: float | None = Field(default=None, ge=0)
+    cashAssetId: int | None = Field(
+        default=None,
+        description=(
+            "CASH position credited by an actual income payment. When omitted, "
+            "the only CASH position with the matching custodian and currency is used."
+        ),
+    )
+    creditCash: bool = Field(
+        default=True,
+        description=(
+            "Create the linked INCOME_SETTLEMENT CASH trade for actualAmount. "
+            "Set to false when cash movements are imported separately."
+        ),
+    )
     note: str | None = Field(default=None, max_length=512)
 
 
@@ -790,6 +875,9 @@ class IncomeUpdate(BaseModel):
     currency: str | None = Field(default=None, pattern=CURRENCY_PATTERN)
     plannedAmount: float | None = Field(default=None, ge=0)
     actualAmount: float | None = Field(default=None, ge=0)
+    cashAssetId: int | None = Field(
+        default=None, description="CASH position credited by the actual income payment."
+    )
     note: str | None = Field(default=None, max_length=512)
 
 

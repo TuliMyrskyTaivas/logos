@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..auth import get_current_user
 from ..database import get_frontend_db
-from ..holdings import load_corporate_actions
 from ..models import Asset as AssetModel
+from ..models import IncomePlanFact as IncomeModel
 from ..models import Trade as TradeModel
 from ..models import User as UserModel
 from ..schemas import (
@@ -19,19 +19,23 @@ from ..schemas import (
     Trade,
     TradeCreate,
     TradePage,
+    TradeRole,
     TradeSortField,
     TradeType,
     TradeUpdate,
 )
+from ..trading import (
+    CASH_SETTLED_SECURITY_ROLES,
+    USER_TRADE_ROLES,
+    affects_cash_flow_for_role,
+    affects_quantity_for_role,
+    is_cash_asset,
+    recalculate_position,
+    resolve_cash_asset,
+    validate_trade_role,
+)
 
 router = APIRouter(prefix="/trades", tags=["trades"])
-
-CASH_CLASS_CODE = "CASH"
-
-
-def _is_cash_asset(asset: AssetModel) -> bool:
-    """Whether the position is a cash balance (its trades move money)."""
-    return asset.asset_class.code == CASH_CLASS_CODE
 
 
 def to_api_trade(trade: TradeModel) -> Trade:
@@ -46,75 +50,13 @@ def to_api_trade(trade: TradeModel) -> Trade:
         amount=float(trade.quantity * trade.price),
         fee=float(trade.fee),
         currency=trade.currency,
+        tradeRole=cast(TradeRole, trade.trade_role),
+        affectsCashFlow=trade.affects_cash_flow,
+        linkedTradeId=trade.linked_trade_id,
+        linkedIncomeId=trade.linked_income_id,
         note=trade.note,
         createdAt=trade.created_at,
     )
-
-
-def _format_quantity(value: Decimal) -> str:
-    """Render a quantity without insignificant trailing zeros."""
-    return format(value.normalize(), "f")
-
-
-def recalculate_position(session: Session, asset: AssetModel) -> None:
-    """Rebuild position quantity and average cost from the trade history.
-
-    Trades are replayed in chronological order using weighted average cost:
-    buys increase the cost basis (including commission), sells remove a
-    proportional part of it, so the average price is unchanged by a sale.
-    """
-    trades = session.execute(
-        select(TradeModel)
-        .where(
-            TradeModel.asset_id == asset.id,
-            TradeModel.affects_quantity.is_(True),
-        )
-        .order_by(TradeModel.trade_date, TradeModel.id)
-    ).scalars().all()
-    actions = load_corporate_actions(session, {asset.id}).get(asset.id, [])
-
-    quantity = Decimal("0")
-    cost = Decimal("0")
-    trade_index = 0
-    action_index = 0
-    while True:
-        trade = (
-            trades[trade_index] if trade_index < len(trades) else None
-        )
-        action = (
-            actions[action_index] if action_index < len(actions) else None
-        )
-        if action is not None and (
-            trade is None or action.effective_date <= trade.trade_date
-        ):
-            quantity *= action.factor
-            action_index += 1
-            continue
-        if trade is None:
-            break
-
-        if trade.trade_type == "BUY":
-            quantity += trade.quantity
-            cost += trade.quantity * trade.price + trade.fee
-            trade_index += 1
-            continue
-
-        if trade.quantity > quantity:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"Trade {trade.id} sells {_format_quantity(trade.quantity)} units, "
-                    f"but only {_format_quantity(quantity)} are held at that moment"
-                ),
-            )
-        cost -= cost * trade.quantity / quantity if quantity else Decimal("0")
-        quantity -= trade.quantity
-        if quantity == 0:
-            cost = Decimal("0")
-        trade_index += 1
-
-    asset.quantity = quantity
-    asset.avg_purchase_price = cost / quantity if quantity > 0 else None
 
 
 def _get_owned_asset(session: Session, owner_id: int, asset_id: int) -> AssetModel:
@@ -158,12 +100,120 @@ def _resolve_currency(asset: AssetModel, currency: str | None) -> str:
     return currency
 
 
+def _validate_links(
+    session: Session,
+    owner_id: int,
+    *,
+    linked_trade_id: int | None,
+    linked_income_id: int | None,
+) -> None:
+    if linked_trade_id is not None:
+        _get_owned_trade(session, owner_id, linked_trade_id)
+    if linked_income_id is not None:
+        row = session.execute(
+            select(IncomeModel.id).where(
+                IncomeModel.id == linked_income_id,
+                IncomeModel.owner_id == owner_id,
+            )
+        ).first()
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Income entry not found"
+            )
+
+
+def _find_linked_trades(session: Session, trade_id: int) -> list[TradeModel]:
+    return list(
+        session.execute(
+            select(TradeModel).where(TradeModel.linked_trade_id == trade_id)
+        ).scalars().all()
+    )
+
+
+def _settlement_details(
+    trade_type: str,
+    quantity: Decimal,
+    price: Decimal,
+    fee: Decimal,
+) -> tuple[str, Decimal]:
+    """Return the cash-side trade type and its positive amount."""
+    if trade_type == "BUY":
+        cash_type = "SELL"
+        amount = quantity * price + fee
+    else:
+        cash_type = "BUY"
+        amount = quantity * price - fee
+    if amount <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Trade settlement amount must be positive",
+        )
+    return cash_type, amount
+
+
+def _new_cash_settlement(
+    cash_asset: AssetModel,
+    *,
+    cash_type: str,
+    amount: Decimal,
+    trade_date: date,
+    linked_trade_id: int,
+    note: str | None = None,
+) -> TradeModel:
+    return TradeModel(
+        owner_id=cash_asset.owner_id,
+        asset=cash_asset,
+        trade_type=cash_type,
+        trade_date=trade_date,
+        quantity=amount,
+        price=Decimal("1"),
+        fee=Decimal("0"),
+        currency=cash_asset.currency,
+        trade_role="TRADE_SETTLEMENT",
+        affects_quantity=True,
+        affects_cash_flow=False,
+        linked_trade_id=linked_trade_id,
+        note=note,
+    )
+
+
+def _effective_role(asset: AssetModel, requested: TradeRole | None, trade_type: str) -> str:
+    if requested is not None:
+        validate_trade_role(asset, requested)
+        return requested
+    if is_cash_asset(asset):
+        return "DEPOSIT" if trade_type == "BUY" else "WITHDRAWAL"
+    return "TRADE"
+
+
+def _validate_role_direction(is_cash: bool, trade_role: str, trade_type: str) -> None:
+    if not is_cash:
+        return
+    if trade_role == "DEPOSIT" and trade_type != "BUY":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="DEPOSIT cash trades must be BUY",
+        )
+    if trade_role == "WITHDRAWAL" and trade_type != "SELL":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="WITHDRAWAL cash trades must be SELL",
+        )
+
+
 @router.get("", response_model=list[Trade] | TradePage, summary="List trades")
 def list_trades(
     assetId: int | None = None,
     tradeType: TradeType | None = None,
     dateFrom: date | None = None,
     dateTo: date | None = None,
+    includeTechnical: bool = Query(
+        default=False,
+        description=(
+            "Include technical cash settlement/valuation rows. By default only "
+            "user-facing trades and CASH deposits/withdrawals are returned."
+        ),
+    ),
     sortBy: TradeSortField | None = None,
     sortDir: SortDirection = "asc",
     limit: int | None = Query(default=None, ge=1, le=1000),
@@ -181,6 +231,8 @@ def list_trades(
         conditions.append(TradeModel.trade_date >= dateFrom)
     if dateTo is not None:
         conditions.append(TradeModel.trade_date <= dateTo)
+    if not includeTechnical:
+        conditions.append(TradeModel.trade_role.in_(USER_TRADE_ROLES))
 
     stmt = select(TradeModel).where(*conditions)
     if sortBy is None:
@@ -230,8 +282,11 @@ def create_trade(
     """Register a buy or sell and recalculate the position."""
     asset = _get_owned_asset(session, user.id, payload.assetId)
     currency = _resolve_currency(asset, payload.currency)
+    is_cash = is_cash_asset(asset)
+    role = _effective_role(asset, payload.tradeRole, payload.tradeType)
+    _validate_role_direction(is_cash, role, payload.tradeType)
 
-    if _is_cash_asset(asset):
+    if is_cash:
         if payload.amount is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -241,6 +296,11 @@ def create_trade(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="quantity and price are not allowed for CASH trades",
+            )
+        if payload.settlementAssetId is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="settlementAssetId is not allowed for CASH trades",
             )
         quantity = Decimal(str(payload.amount))
         price = Decimal("1")
@@ -256,9 +316,47 @@ def create_trade(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="quantity and price are required for non-CASH trades",
             )
+        if (
+            payload.settlementAssetId is not None
+            and role not in CASH_SETTLED_SECURITY_ROLES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    "settlementAssetId is only allowed for cash-settled "
+                    "security trades"
+                ),
+            )
         quantity = Decimal(str(payload.quantity))
         price = Decimal(str(payload.price))
         fee = Decimal(str(payload.fee))
+
+    if not is_cash and (payload.linkedTradeId is not None or payload.linkedIncomeId is not None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="linkedTradeId and linkedIncomeId are only allowed for CASH trades",
+        )
+    _validate_links(
+        session,
+        user.id,
+        linked_trade_id=payload.linkedTradeId,
+        linked_income_id=payload.linkedIncomeId,
+    )
+
+    settlement_cash: AssetModel | None = None
+    settlement_type = ""
+    settlement_amount = Decimal("0")
+    if not is_cash and role in CASH_SETTLED_SECURITY_ROLES and payload.createCashSettlement:
+        settlement_cash = resolve_cash_asset(
+            session,
+            user.id,
+            currency=currency,
+            custodian=asset.custodian,
+            cash_asset_id=payload.settlementAssetId,
+        )
+        settlement_type, settlement_amount = _settlement_details(
+            payload.tradeType, quantity, price, fee
+        )
 
     trade = TradeModel(
         owner_id=user.id,
@@ -269,6 +367,11 @@ def create_trade(
         price=price,
         fee=fee,
         currency=currency,
+        trade_role=role,
+        affects_quantity=affects_quantity_for_role(role),
+        affects_cash_flow=affects_cash_flow_for_role(role),
+        linked_trade_id=payload.linkedTradeId,
+        linked_income_id=payload.linkedIncomeId,
         note=payload.note,
     )
     session.add(trade)
@@ -276,6 +379,19 @@ def create_trade(
 
     recalculate_position(session, asset)
     asset.current_price = trade.price
+
+    if settlement_cash is not None:
+        linked = _new_cash_settlement(
+            settlement_cash,
+            cash_type=settlement_type,
+            amount=settlement_amount,
+            trade_date=payload.tradeDate,
+            linked_trade_id=trade.id,
+        )
+        session.add(linked)
+        session.flush()
+        recalculate_position(session, settlement_cash)
+        settlement_cash.current_price = Decimal("1")
 
     session.commit()
     session.refresh(trade)
@@ -293,7 +409,8 @@ def update_trade(
     trade = _get_owned_trade(session, user.id, tradeId)
     asset = _get_owned_asset(session, user.id, trade.asset_id)
     data = payload.model_dump(exclude_unset=True)
-    is_cash = _is_cash_asset(asset)
+    is_cash = is_cash_asset(asset)
+    linked_trades = _find_linked_trades(session, trade.id)
 
     if is_cash:
         if data.get("quantity") is not None or data.get("price") is not None:
@@ -307,6 +424,9 @@ def update_trade(
             detail="amount is only allowed for CASH trades",
         )
 
+    if "tradeRole" in data and data["tradeRole"] is not None:
+        validate_trade_role(asset, data["tradeRole"])
+        trade.trade_role = data["tradeRole"]
     if "currency" in data and data["currency"] is not None:
         trade.currency = _resolve_currency(asset, data["currency"])
     if "tradeType" in data and data["tradeType"] is not None:
@@ -328,8 +448,50 @@ def update_trade(
     if "note" in data:
         trade.note = data["note"]
 
+    _validate_role_direction(is_cash, trade.trade_role, trade.trade_type)
+    trade.affects_quantity = affects_quantity_for_role(trade.trade_role)
+    trade.affects_cash_flow = affects_cash_flow_for_role(trade.trade_role)
+
     session.flush()
+
     recalculate_position(session, asset)
+    if is_cash:
+        asset.current_price = trade.price
+
+    affected_cash_assets: dict[int, AssetModel] = {}
+    if not is_cash:
+        if trade.trade_role in CASH_SETTLED_SECURITY_ROLES:
+            cash_type, amount = _settlement_details(
+                trade.trade_type, trade.quantity, trade.price, trade.fee
+            )
+            if linked_trades:
+                for linked in linked_trades:
+                    cash_asset = session.execute(
+                        select(AssetModel).where(AssetModel.id == linked.asset_id)
+                    ).scalar_one()
+                    if cash_asset.currency != trade.currency:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Linked cash account currency does not match the trade",
+                        )
+                    linked.trade_type = cash_type
+                    linked.trade_date = trade.trade_date
+                    linked.quantity = amount
+                    linked.price = Decimal("1")
+                    linked.fee = Decimal("0")
+                    affected_cash_assets[cash_asset.id] = cash_asset
+        elif linked_trades:
+            for linked in linked_trades:
+                cash_asset = session.execute(
+                    select(AssetModel).where(AssetModel.id == linked.asset_id)
+                ).scalar_one()
+                affected_cash_assets[cash_asset.id] = cash_asset
+                session.delete(linked)
+
+    session.flush()
+    for cash_asset in affected_cash_assets.values():
+        recalculate_position(session, cash_asset)
+        cash_asset.current_price = Decimal("1")
 
     session.commit()
     session.refresh(trade)
@@ -345,8 +507,21 @@ def delete_trade(
     """Delete a trade and recalculate the position from the remaining ones."""
     trade = _get_owned_trade(session, user.id, tradeId)
     asset = _get_owned_asset(session, user.id, trade.asset_id)
+    is_cash = is_cash_asset(asset)
+
+    cash_assets: dict[int, AssetModel] = {}
+    if not is_cash:
+        for linked in _find_linked_trades(session, trade.id):
+            cash_asset = session.execute(
+                select(AssetModel).where(AssetModel.id == linked.asset_id)
+            ).scalar_one()
+            cash_assets[cash_asset.id] = cash_asset
+            # The linked cash row is removed by the ON DELETE CASCADE FK.
 
     session.delete(trade)
     session.flush()
     recalculate_position(session, asset)
+    for cash_asset in cash_assets.values():
+        recalculate_position(session, cash_asset)
+        cash_asset.current_price = Decimal("1")
     session.commit()

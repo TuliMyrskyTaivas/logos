@@ -202,11 +202,16 @@ class Trade(Base):
         CheckConstraint("fee >= 0", name="ck_trades_fee"),
         CheckConstraint(
             "trade_role IN ('TRADE', 'OPENING_BALANCE', 'REDEMPTION', "
-            "'TRANSFER', 'CONVERSION', 'SPLIT_CREDIT', 'TAX_REBALANCE')",
+            "'TRANSFER', 'CONVERSION', 'SPLIT_CREDIT', 'TAX_REBALANCE', "
+            "'DEPOSIT', 'WITHDRAWAL', 'TRADE_SETTLEMENT', 'INCOME_SETTLEMENT', "
+            "'CASH_FEE', 'CASH_TAX', 'CASH_CONVERSION', 'CASH_TRANSFER', "
+            "'CASH_ADJUSTMENT')",
             name="ck_trades_trade_role",
         ),
         Index("ix_trades_owner_date", "owner_id", "trade_date"),
         Index("ix_trades_asset", "asset_id"),
+        Index("ix_trades_linked_trade", "linked_trade_id"),
+        Index("ix_trades_linked_income", "linked_income_id"),
         {"schema": SCHEMA},
     )
 
@@ -240,11 +245,20 @@ class Trade(Base):
     affects_cash_flow: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
-        default=True,
-        server_default=text("true"),
+        default=False,
+        server_default=text("false"),
     )
     corporate_action_id: Mapped[int | None] = mapped_column(
         ForeignKey(f"{SCHEMA}.corporate_actions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Technical cash row linked to the source security trade it settles.
+    linked_trade_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{SCHEMA}.trades.id", ondelete="CASCADE"), nullable=True
+    )
+    # Technical cash row linked to the actual income payment it credits.
+    linked_income_id: Mapped[int | None] = mapped_column(
+        ForeignKey(f"{SCHEMA}.income_plan_fact.id", ondelete="SET NULL"),
         nullable=True,
     )
     note: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -500,6 +514,13 @@ class IncomePlanFact(Base):
     )
     planned_amount: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
     actual_amount: Mapped[Decimal | None] = mapped_column(MONEY, nullable=True)
+    # Whether actual income is automatically mirrored to a linked CASH row.
+    credit_cash: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
     note: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
 

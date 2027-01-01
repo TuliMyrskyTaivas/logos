@@ -181,7 +181,7 @@ export function IncomeForm({
         <Field
           label="Actual amount"
           htmlFor="income-actual"
-          hint="After income tax; enter the net amount actually received."
+          hint="After income tax; the net amount is credited to the matching CASH account."
         >
           <Input
             id="income-actual"

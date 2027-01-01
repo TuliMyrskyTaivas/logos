@@ -128,10 +128,10 @@ def compute_performance(
 ) -> PerformanceResult:
     """Compute time-weighted and money-weighted metrics.
 
-    `snapshots` must be sorted by date. `flows` are signed as described by
-    `CashFlow`: a buy is money invested, a sell is money withdrawn.
-    `income` are dividends/coupons received outside the portfolio; they add to
-    the return without being capital contributions.
+    `snapshots` must be sorted by date. `flows` are signed external cash flows:
+    deposits are positive, withdrawals are negative. `income` is informational
+    only: in the full-account model it is already credited to a CASH position
+    and therefore included in snapshot values.
     """
     income = income or []
     if not snapshots:
@@ -191,9 +191,7 @@ def compute_performance(
 
         period_return: float | None = None
         if previous_value > 0:
-            period_return = (
-                float((current_value + period_income - net_flow) / previous_value) - 1.0
-            )
+            period_return = float((current_value - net_flow) / previous_value) - 1.0
             returns.append(period_return)
             index *= 1.0 + period_return
             peak = max(peak, index)
@@ -219,8 +217,7 @@ def compute_performance(
     denominator = initial_value + contributions
     if denominator > 0:
         simple_return = float(
-            (final_value + withdrawals + income_total - contributions - initial_value)
-            / denominator
+            (final_value + withdrawals - contributions - initial_value) / denominator
         )
 
     volatility = _annualized_volatility(returns)
@@ -242,7 +239,7 @@ def compute_performance(
         simple_return=simple_return,
         twr=twr,
         annualized_twr=annualized_twr,
-        xirr=_xirr_of(snapshots, flows, income),
+        xirr=_xirr_of(snapshots, flows),
         volatility=volatility,
         max_drawdown=max_drawdown if returns else None,
         sharpe=sharpe,
@@ -270,7 +267,6 @@ def _annualized_downside(returns: list[float]) -> float | None:
 def _xirr_of(
     snapshots: list[Snapshot],
     flows: list[CashFlow],
-    income: list[CashFlow],
 ) -> float | None:
     """XIRR of the window: the initial value counts as money invested at start."""
     start_date, initial_value = snapshots[0]
@@ -281,11 +277,6 @@ def _xirr_of(
         (flow_date, -float(amount))
         for flow_date, amount in flows
         if start_date < flow_date <= end_date
-    )
-    investor_flows.extend(
-        (income_date, float(amount))
-        for income_date, amount in income
-        if start_date < income_date <= end_date
     )
     investor_flows.append((end_date, float(final_value)))
     return xirr(investor_flows)

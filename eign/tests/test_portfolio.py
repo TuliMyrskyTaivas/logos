@@ -35,6 +35,7 @@ def _trade(
             "quantity": quantity,
             "price": price,
             "fee": fee,
+            "createCashSettlement": False,
         },
     )
     assert response.status_code == 201, response.text
@@ -200,9 +201,13 @@ def test_metal_base_currency_converts_the_portfolio(
 
 
 def test_position_full_and_realized_returns(
-    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="SBER")
+    cash_factory()
     _trade(client, admin, asset["id"], quantity=20, price=100, fee=100)
     _trade(
         client,
@@ -234,10 +239,15 @@ def test_position_full_and_realized_returns(
 
 
 def test_returns_merge_across_custodians_and_exclude_unpriced_open_value(
-    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     first = asset_factory(name="ROSN", ticker="ROSN", custodian="Broker A")
     second = asset_factory(name="ROSN", ticker="ROSN", custodian="Broker B")
+    cash_factory(name="Cash A", custodian="Broker A")
+    cash_factory(name="Cash B", custodian="Broker B")
     _trade(client, admin, first["id"], quantity=10, price=100)
     _trade(client, admin, second["id"], quantity=30, price=300)
     for asset in (first, second):
@@ -275,9 +285,13 @@ def test_returns_merge_across_custodians_and_exclude_unpriced_open_value(
 
 
 def test_income_without_sales_shows_income_based_realized_return(
-    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="SBER")
+    cash_factory()
     _trade(client, admin, asset["id"], quantity=10, price=100)
     updated = client.patch(
         f"/assets/{asset['id']}", headers=admin, json={"currentPrice": 150}
@@ -516,3 +530,32 @@ def test_cash_accounts_of_the_same_currency_merge_in_summary(
     assert position["quantity"] == 3000.0
     assert position["custodians"] == ["Alfa", "Tinkoff"]
     assert position["priced"] is True
+
+
+def test_foreign_cash_is_converted_to_base_currency(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset_factory(
+        name="USD account",
+        assetClassId=4,
+        unit="RUB",
+        currency="USD",
+        quantity=100,
+    )
+    without_rate = _summary(client, admin)
+    assert without_rate["positions"][0]["priced"] is False
+    assert without_rate["positions"][0]["unpricedReason"] == "no_rate"
+
+    rate = client.post(
+        "/prices",
+        headers=admin,
+        json={"instrument": "USD", "instrumentType": "currency", "price": 80},
+    )
+    assert rate.status_code == 201, rate.text
+    summary = _summary(client, admin)
+    assert summary["positions"][0]["priceSource"] == "cash"
+    assert summary["positions"][0]["valueBase"] == 8000.0
+    assert summary["totalValue"] == 8000.0
+    assert summary["byClass"][0]["assetClassCode"] == "CASH"

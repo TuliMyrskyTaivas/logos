@@ -102,15 +102,28 @@ def test_risk_free_rate_precedence(
     assert sharpe_with_param == sharpe_at_zero
 
 
-def test_performance_counts_trades_as_capital_flows(
+def test_performance_counts_only_cash_deposits_as_flows(
     client: TestClient,
     admin: dict[str, str],
     asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
     db_session: Session,
 ) -> None:
     asset = asset_factory(name="SBER", ticker="SBER", quantity=10, currentPrice=100)
+    cash = cash_factory(name="Cash RUB")
     client.get("/auth/me", headers=admin)
 
+    deposit = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2026-01-10",
+            "amount": 1100,
+        },
+    )
+    assert deposit.status_code == 201, deposit.text
     trade = client.post(
         "/trades",
         headers=admin,
@@ -123,12 +136,56 @@ def test_performance_counts_trades_as_capital_flows(
             "fee": 50,
         },
     )
-    assert trade.status_code == 201
+    assert trade.status_code == 201, trade.text
 
     _add_snapshot(db_session, "alice", date(2026, 1, 1), "0")
     _add_snapshot(db_session, "alice", date(2026, 2, 1), "1100")
 
     body = _performance(client, admin)
-    assert body["contributions"] == 1050.0
+    assert body["contributions"] == 1100.0
+    assert body["withdrawals"] == 0.0
     assert body["twr"] is None
     assert body["periods"] == 0
+
+
+def test_performance_uses_deposit_date_for_xirr(
+    client: TestClient,
+    admin: dict[str, str],
+    cash_factory: Callable[..., dict[str, Any]],
+    db_session: Session,
+) -> None:
+    cash = cash_factory(name="Cash RUB")
+    client.get("/auth/me", headers=admin)
+    deposit = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2026-01-10",
+            "amount": 1000,
+        },
+    )
+    assert deposit.status_code == 201, deposit.text
+    withdrawal = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "SELL",
+            "tradeDate": "2026-02-15",
+            "amount": 200,
+        },
+    )
+    assert withdrawal.status_code == 201, withdrawal.text
+
+    _add_snapshot(db_session, "alice", date(2026, 1, 1), "0")
+    _add_snapshot(db_session, "alice", date(2026, 2, 1), "1000")
+    _add_snapshot(db_session, "alice", date(2026, 3, 1), "900")
+
+    body = _performance(client, admin)
+    assert body["contributions"] == 1000.0
+    assert body["withdrawals"] == 200.0
+    # The 1000 portfolio grows by 10% to 1100, then 200 is withdrawn.
+    assert body["twr"] == 0.1
+    assert body["xirr"] is not None

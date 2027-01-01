@@ -23,6 +23,7 @@ from ..schemas import (
     MetalForm,
     SortDirection,
 )
+from ..trading import is_cash_asset, recalculate_position
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
@@ -490,5 +491,19 @@ def delete_asset(
 ) -> None:
     """Delete a position together with its trade history (database cascade)."""
     asset = get_owned_asset(session, user.id, assetId)
+    linked_cash_assets: dict[int, AssetModel] = {}
+    if not is_cash_asset(asset):
+        trade_ids = select(TradeModel.id).where(TradeModel.asset_id == asset.id)
+        cash_ids = select(TradeModel.asset_id).where(
+            TradeModel.linked_trade_id.in_(trade_ids)
+        )
+        for cash_asset in session.execute(
+            select(AssetModel).where(AssetModel.id.in_(cash_ids))
+        ).scalars().all():
+            linked_cash_assets[cash_asset.id] = cash_asset
     session.delete(asset)
+    session.flush()
+    for cash_asset in linked_cash_assets.values():
+        recalculate_position(session, cash_asset)
+        cash_asset.current_price = Decimal("1")
     session.commit()

@@ -14,8 +14,10 @@ from ..income_tax import net_of_income_tax
 from ..models import Asset as AssetModel
 from ..models import IncomePlan as IncomePlanModel
 from ..models import IncomePlanFact as IncomeModel
+from ..models import Trade as TradeModel
 from ..models import User as UserModel
 from ..reporting import income_monthly_totals
+from ..trading import recalculate_position, resolve_cash_asset
 from ..schemas import (
     IncomeCreate,
     IncomePage,
@@ -54,6 +56,7 @@ def _to_api(row: IncomeModel, income_tax_rate: Decimal) -> IncomePlanFact:
         ),
         plannedAmountNet=float(planned_net) if planned_net is not None else None,
         actualAmount=float(row.actual_amount) if row.actual_amount is not None else None,
+        creditCash=row.credit_cash,
         note=row.note,
     )
 
@@ -82,6 +85,124 @@ def _get_asset(session: Session, owner_id: int, asset_id: int) -> AssetModel:
             status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found"
         )
     return asset
+
+
+def _find_linked_cash_trades(
+    session: Session, owner_id: int, income_id: int
+) -> list[TradeModel]:
+    return list(
+        session.execute(
+            select(TradeModel).where(
+                TradeModel.owner_id == owner_id,
+                TradeModel.linked_income_id == income_id,
+            )
+        ).scalars().all()
+    )
+
+
+def _income_cash_note(row: IncomeModel) -> str:
+    return f"Доход: {row.income_type} за {row.month:%Y-%m}"
+
+
+def _sync_income_cash(
+    session: Session,
+    row: IncomeModel,
+    asset: AssetModel | None,
+    linked_trades: list[TradeModel],
+    cash_asset_id: int | None,
+) -> None:
+    """Create, update or remove the CASH credit linked to an actual income row."""
+    affected: dict[int, AssetModel] = {}
+    actual = row.actual_amount
+    if actual is None or actual <= 0:
+        if cash_asset_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="cashAssetId requires a positive actualAmount",
+            )
+        for linked in linked_trades:
+            cash_asset = session.execute(
+                select(AssetModel).where(AssetModel.id == linked.asset_id)
+            ).scalar_one()
+            affected[cash_asset.id] = cash_asset
+            session.delete(linked)
+        session.flush()
+        for current in affected.values():
+            recalculate_position(session, current)
+            current.current_price = Decimal("1")
+        return
+
+    target = resolve_cash_asset(
+        session,
+        row.owner_id,
+        currency=row.currency,
+        custodian=asset.custodian if asset is not None else None,
+        cash_asset_id=cash_asset_id,
+    )
+    affected[target.id] = target
+    if linked_trades:
+        primary = linked_trades[0]
+        if primary.asset_id != target.id:
+            previous = session.execute(
+                select(AssetModel).where(AssetModel.id == primary.asset_id)
+            ).scalar_one()
+            affected[previous.id] = previous
+        primary.asset_id = target.id
+        primary.trade_type = "BUY"
+        primary.trade_date = row.month
+        primary.quantity = actual
+        primary.price = Decimal("1")
+        primary.fee = Decimal("0")
+        primary.currency = target.currency
+        primary.trade_role = "INCOME_SETTLEMENT"
+        primary.affects_quantity = True
+        primary.affects_cash_flow = False
+        primary.linked_income_id = row.id
+        primary.note = _income_cash_note(row)
+        for extra in linked_trades[1:]:
+            previous = session.execute(
+                select(AssetModel).where(AssetModel.id == extra.asset_id)
+            ).scalar_one()
+            affected[previous.id] = previous
+            session.delete(extra)
+    else:
+        session.add(
+            TradeModel(
+                owner_id=row.owner_id,
+                asset=target,
+                trade_type="BUY",
+                trade_date=row.month,
+                quantity=actual,
+                price=Decimal("1"),
+                fee=Decimal("0"),
+                currency=target.currency,
+                trade_role="INCOME_SETTLEMENT",
+                affects_quantity=True,
+                affects_cash_flow=False,
+                linked_income_id=row.id,
+                note=_income_cash_note(row),
+            )
+        )
+    session.flush()
+    for current in affected.values():
+        recalculate_position(session, current)
+        current.current_price = Decimal("1")
+
+
+def _remove_income_cash(
+    session: Session, linked_trades: list[TradeModel]
+) -> None:
+    affected: dict[int, AssetModel] = {}
+    for linked in linked_trades:
+        cash_asset = session.execute(
+            select(AssetModel).where(AssetModel.id == linked.asset_id)
+        ).scalar_one()
+        affected[cash_asset.id] = cash_asset
+        session.delete(linked)
+    session.flush()
+    for current in affected.values():
+        recalculate_position(session, current)
+        current.current_price = Decimal("1")
 
 
 def _ensure_amounts(planned: Decimal | None, actual: Decimal | None) -> None:
@@ -287,6 +408,17 @@ def create_income(
         or (asset.currency if asset is not None else user.base_currency)
     ).strip().upper()
 
+    if payload.cashAssetId is not None and (actual is None or actual <= 0):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="cashAssetId requires a positive actualAmount",
+        )
+    if not payload.creditCash and payload.cashAssetId is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="cashAssetId cannot be used with creditCash=false",
+        )
+
     row = IncomeModel(
         owner_id=user.id,
         asset_id=asset.id if asset is not None else None,
@@ -295,9 +427,13 @@ def create_income(
         currency=currency,
         planned_amount=planned,
         actual_amount=actual,
+        credit_cash=payload.creditCash,
         note=payload.note,
     )
     session.add(row)
+    session.flush()
+    if payload.creditCash:
+        _sync_income_cash(session, row, asset, [], payload.cashAssetId)
     session.commit()
     session.refresh(row)
     return _to_api(row, user.income_tax_rate)
@@ -313,6 +449,8 @@ def update_income(
     """Change amounts or details of an income row."""
     row = _get_owned(session, user.id, incomeId)
     data = payload.model_dump(exclude_unset=True)
+    linked_trades = _find_linked_cash_trades(session, user.id, row.id)
+    cash_asset_id = data.get("cashAssetId")
 
     if "assetId" in data:
         if data["assetId"] is None:
@@ -349,6 +487,35 @@ def update_income(
         row.income_type,
         exclude_id=row.id,
     )
+    if cash_asset_id is not None and (
+        row.actual_amount is None or row.actual_amount <= 0
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="cashAssetId requires a positive actualAmount",
+        )
+    if not row.credit_cash:
+        if cash_asset_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="cashAssetId cannot be used with creditCash=false",
+            )
+        expected_trades = _find_linked_cash_trades(session, user.id, row.id)
+        if expected_trades:
+            # Keep legacy rows consistent if a linked cash row already exists.
+            asset = (
+                _get_asset(session, user.id, row.asset_id)
+                if row.asset_id is not None
+                else None
+            )
+            _sync_income_cash(session, row, asset, expected_trades, None)
+    else:
+        asset = (
+            _get_asset(session, user.id, row.asset_id)
+            if row.asset_id is not None
+            else None
+        )
+        _sync_income_cash(session, row, asset, linked_trades, cash_asset_id)
 
     session.commit()
     session.refresh(row)
@@ -365,5 +532,7 @@ def delete_income(
 ) -> None:
     """Delete an income row."""
     row = _get_owned(session, user.id, incomeId)
+    linked_trades = _find_linked_cash_trades(session, user.id, row.id)
+    _remove_income_cash(session, linked_trades)
     session.delete(row)
     session.commit()

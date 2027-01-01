@@ -44,6 +44,7 @@ def _trade(
             "tradeDate": trade_date,
             "quantity": quantity,
             "price": price,
+            "createCashSettlement": False,
         },
     )
 

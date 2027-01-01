@@ -19,9 +19,9 @@ export function PerformanceMetrics({ performance }: { performance: Performance }
     { label: "Max drawdown", value: formatPercent(performance.maxDrawdown), tone: toneOf(performance.maxDrawdown) },
     { label: "Sharpe", value: formatNumber(performance.sharpe) },
     { label: "Sortino", value: formatNumber(performance.sortino) },
-    { label: "Contributions", value: formatMoney(performance.contributions, currency) },
+    { label: "Deposits", value: formatMoney(performance.contributions, currency) },
     { label: "Withdrawals", value: formatMoney(performance.withdrawals, currency) },
-    { label: "Income", value: formatMoney(performance.income, currency) },
+    { label: "Income (in cash)", value: formatMoney(performance.income, currency) },
     { label: "Periods", value: formatNumber(performance.periods, 0) },
   ];
 

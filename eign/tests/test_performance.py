@@ -70,27 +70,29 @@ def test_risk_free_rate_lowers_sharpe() -> None:
     assert with_rate.sharpe < base.sharpe
 
 
-def test_income_increases_period_return() -> None:
-    # 1050 at the end plus 50 of dividends received = 10 % return.
+def test_income_is_already_included_in_snapshot_value() -> None:
+    # The 50 dividend is already credited to CASH and included in 1050.
     snapshots = [(JAN, Decimal(1000)), (FEB, Decimal(1050))]
     income = [(FEB, Decimal(50))]
 
     result = compute_performance(snapshots, [], income=income)
 
-    assert result.twr == pytest.approx(0.10)
-    assert result.simple_return == pytest.approx(0.10)
+    assert result.twr == pytest.approx(0.05)
+    assert result.simple_return == pytest.approx(0.05)
     assert result.income == Decimal(50)
     assert result.xirr is not None
 
 
-def test_income_is_not_a_capital_contribution() -> None:
+def test_income_is_not_added_to_return_twice() -> None:
     snapshots = [(JAN, Decimal(1000)), (FEB, Decimal(1000))]
     income = [(FEB, Decimal(100))]
 
     result = compute_performance(snapshots, [], income=income)
 
     assert result.contributions == Decimal(0)
-    assert result.twr == pytest.approx(0.10)
+    assert result.income == Decimal(100)
+    assert result.twr == pytest.approx(0.0)
+    assert result.simple_return == pytest.approx(0.0)
 
 
 def test_xirr_of_a_single_year_investment() -> None:

@@ -18,6 +18,7 @@ def _trade(
     price: float = 100,
     fee: float = 0,
     trade_date: str = "2025-01-15",
+    create_cash_settlement: bool = False,
 ) -> Any:
     return client.post(
         "/trades",
@@ -29,6 +30,7 @@ def _trade(
             "quantity": quantity,
             "price": price,
             "fee": fee,
+            "createCashSettlement": create_cash_settlement,
         },
     )
 
@@ -496,3 +498,289 @@ def test_update_cash_trade_amount_keeps_price_one_and_fee_zero(
     assert body["price"] == 1
     assert body["fee"] == 0
     assert _position(client, admin, asset["id"])["quantity"] == 1500
+
+
+def test_security_trade_requires_cash_account(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+
+    response = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "quantity": 10,
+            "price": 100,
+        },
+    )
+    assert response.status_code == 422
+    assert "CASH" in response.json()["detail"]
+
+
+def test_security_trade_creates_linked_cash_settlement(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+
+    deposit = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-10",
+            "amount": 2000,
+        },
+    )
+    assert deposit.status_code == 201, deposit.text
+    assert deposit.json()["tradeRole"] == "DEPOSIT"
+    assert deposit.json()["affectsCashFlow"] is True
+
+    buy = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "quantity": 10,
+            "price": 100,
+            "fee": 50,
+        },
+    )
+    assert buy.status_code == 201, buy.text
+    buy_body = buy.json()
+    assert buy_body["tradeRole"] == "TRADE"
+    assert buy_body["affectsCashFlow"] is False
+
+    cash_trades = client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json()
+    assert len(cash_trades) == 2
+    settlement = next(
+        trade for trade in cash_trades if trade["tradeRole"] == "TRADE_SETTLEMENT"
+    )
+    assert settlement["tradeType"] == "SELL"
+    assert settlement["amount"] == 1050
+    assert settlement["affectsCashFlow"] is False
+    assert settlement["linkedTradeId"] == buy_body["id"]
+    assert _position(client, admin, cash["id"])["quantity"] == 950
+
+    updated = client.patch(
+        f"/trades/{buy_body['id']}", headers=admin, json={"quantity": 5}
+    )
+    assert updated.status_code == 200, updated.text
+    settlement = next(
+        trade
+        for trade in client.get(
+            "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+        ).json()
+        if trade["tradeRole"] == "TRADE_SETTLEMENT"
+    )
+    assert settlement["amount"] == 550
+    assert _position(client, admin, cash["id"])["quantity"] == 1450
+
+    deleted = client.delete(f"/trades/{buy_body['id']}", headers=admin)
+    assert deleted.status_code == 204
+    assert _position(client, admin, asset["id"])["quantity"] == 0
+    assert _position(client, admin, cash["id"])["quantity"] == 2000
+    cash_trades = client.get(
+        "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+    ).json()
+    assert [trade["tradeRole"] for trade in cash_trades] == ["DEPOSIT"]
+
+
+def test_security_sell_credits_cash_account(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+    assert _cash_trade(client, admin, cash["id"], amount=500).status_code == 201
+    assert _trade(
+        client,
+        admin,
+        asset["id"],
+        quantity=10,
+        price=50,
+        create_cash_settlement=True,
+    ).status_code == 201
+    assert _position(client, admin, cash["id"])["quantity"] == 0
+
+    sell = _trade(
+        client,
+        admin,
+        asset["id"],
+        trade_type="SELL",
+        quantity=4,
+        price=75,
+        fee=10,
+        trade_date="2025-02-15",
+        create_cash_settlement=True,
+    )
+    assert sell.status_code == 201, sell.text
+    assert _position(client, admin, cash["id"])["quantity"] == 290
+    settlement = next(
+        trade
+        for trade in client.get(
+            "/trades", headers=admin, params={"assetId": cash["id"], "includeTechnical": "true"}
+        ).json()
+        if trade["tradeRole"] == "TRADE_SETTLEMENT"
+        and trade["linkedTradeId"] == sell.json()["id"]
+    )
+    assert settlement["tradeType"] == "BUY"
+    assert settlement["amount"] == 290
+
+
+def test_security_buy_without_enough_cash_is_rejected(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+    assert _cash_trade(client, admin, cash["id"], amount=100).status_code == 201
+
+    response = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": asset["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-15",
+            "quantity": 10,
+            "price": 100,
+        },
+    )
+    assert response.status_code == 409
+    assert _position(client, admin, asset["id"])["quantity"] == 0
+    assert _position(client, admin, cash["id"])["quantity"] == 100
+
+
+def test_security_trade_rejects_mismatched_cash_custodian(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="ROSN", custodian="Broker A")
+    cash = cash_factory(name="Cash B", custodian="Broker B")
+    assert _cash_trade(client, admin, cash["id"], amount=5000).status_code == 201
+
+    payload = {
+        "assetId": asset["id"],
+        "tradeType": "BUY",
+        "tradeDate": "2025-01-15",
+        "quantity": 1,
+        "price": 100,
+    }
+    assert client.post("/trades", headers=admin, json=payload).status_code == 422
+    explicit = client.post(
+        "/trades",
+        headers=admin,
+        json={**payload, "settlementAssetId": cash["id"]},
+    )
+    assert explicit.status_code == 422
+
+
+def test_cash_trade_roles_and_affects_cash_flow(
+    client: TestClient,
+    admin: dict[str, str],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    cash = cash_factory(name="Cash RUB")
+    deposit = _cash_trade(client, admin, cash["id"], amount=1000)
+    assert deposit.status_code == 201
+    assert deposit.json()["tradeRole"] == "DEPOSIT"
+    assert deposit.json()["affectsCashFlow"] is True
+
+    withdrawal = _cash_trade(
+        client, admin, cash["id"], trade_type="SELL", amount=100
+    )
+    assert withdrawal.status_code == 201
+    assert withdrawal.json()["tradeRole"] == "WITHDRAWAL"
+    assert withdrawal.json()["affectsCashFlow"] is True
+
+    adjustment = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-20",
+            "amount": 50,
+            "tradeRole": "CASH_ADJUSTMENT",
+        },
+    )
+    assert adjustment.status_code == 201, adjustment.text
+    assert adjustment.json()["tradeRole"] == "CASH_ADJUSTMENT"
+    assert adjustment.json()["affectsCashFlow"] is False
+
+    invalid_role = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "BUY",
+            "tradeDate": "2025-01-20",
+            "amount": 50,
+            "tradeRole": "TRADE",
+        },
+    )
+    assert invalid_role.status_code == 422
+
+    invalid_direction = client.post(
+        "/trades",
+        headers=admin,
+        json={
+            "assetId": cash["id"],
+            "tradeType": "SELL",
+            "tradeDate": "2025-01-20",
+            "amount": 50,
+            "tradeRole": "DEPOSIT",
+        },
+    )
+    assert invalid_direction.status_code == 422
+
+
+def test_trade_list_hides_technical_rows_by_default(
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
+) -> None:
+    asset = asset_factory(name="SBER")
+    cash = cash_factory(name="Cash RUB")
+    assert _cash_trade(client, admin, cash["id"], amount=2000).status_code == 201
+    assert _trade(
+        client,
+        admin,
+        asset["id"],
+        quantity=10,
+        price=100,
+        create_cash_settlement=True,
+    ).status_code == 201
+
+    visible = client.get("/trades", headers=admin).json()
+    assert sorted(trade["tradeRole"] for trade in visible) == ["DEPOSIT", "TRADE"]
+
+    all_trades = client.get(
+        "/trades", headers=admin, params={"includeTechnical": "true"}
+    ).json()
+    assert sorted(trade["tradeRole"] for trade in all_trades) == [
+        "DEPOSIT",
+        "TRADE",
+        "TRADE_SETTLEMENT",
+    ]

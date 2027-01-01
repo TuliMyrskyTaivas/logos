@@ -4,16 +4,23 @@ The script reads securities trades and gold trades (``GLDRUB_TOM``) from the
 report, restores opening balances as BUY trades dated at the report period
 start, adds securities redemptions, non-trade transfers and conversions as
 SELL/BUY trades, creates the missing positions (assets) and registers every trade with
-``POST /trades``. Dividends, coupon income and ZPIF unit income from the cash
-flow section are registered with ``POST /income``; multiple payments for the
-same asset, month and income type are aggregated into one row. An opening
-balance is skipped when prior Eign history already produces the same position
+``POST /trades``. All cash movements from ``Движение денежных средств`` are
+imported as CASH trades per currency (``RUB``, ``USD``, ``CNY``, ``BYN``, etc.;
+``GLD`` stays part of the gold position): deposits/withdrawals are external
+flows, trade settlements, fees, taxes, conversions and transfers are internal.
+Informational special-REPO rows that do not move cash are skipped. Dividends,
+coupon income and ZPIF unit income are registered with ``POST /income``
+(``creditCash=false``) and separate INCOME_SETTLEMENT cash rows; multiple
+payments for the same asset, month and income type are aggregated into one
+income row. Opening cash balances and closing balances are reconciled; a
+discrepancy creates a CASH_ADJUSTMENT with a warning. An opening balance is
+skipped when prior Eign history already produces the same position/cash balance
 before the report period start, so consecutive yearly reports can be layered
 without double counting. The script is idempotent: a trade is identified by
-its note (the VTB trade number, or the opening balance/redemption/transfer
-marker), and incomes are skipped when Eign already has a row for the same
-position, month and type. Sells rejected by the API with ``409`` (more units
-sold than held) are skipped with a warning and reported at the end.
+its note (the VTB trade number, opening balance/redemption/transfer marker, or
+a stable cash-flow note), and incomes are skipped when Eign already has a row
+for the same position, month and type. Sells rejected by the API with ``409``
+(more units sold than held) are skipped with a warning and reported at the end.
 
 Usage (from the ``eign`` directory):
 
@@ -280,6 +287,27 @@ class ReportIncome:
 
 
 @dataclass(frozen=True)
+class CashFlow:
+    """A single signed cash movement from the broker cash flow section."""
+
+    row: int
+    trade_date: date
+    amount: Decimal
+    currency: str
+    operation: str
+    comment: str
+    trade_role: str
+
+
+@dataclass(frozen=True)
+class CashBalances:
+    """Opening and closing cash balances by currency."""
+
+    opening: dict[str, Decimal]
+    closing: dict[str, Decimal]
+
+
+@dataclass(frozen=True)
 class AssetSpec:
     """Position (asset) required by the imported trades."""
 
@@ -413,7 +441,7 @@ class EignClient:
         return dict(self._request("POST", "/assets", payload))
 
     def get_trades(self) -> list[dict[str, Any]]:
-        return list(self._request("GET", "/trades"))
+        return list(self._request("GET", "/trades?includeTechnical=true"))
 
     def create_trade(self, payload: dict[str, Any]) -> dict[str, Any]:
         return dict(self._request("POST", "/trades", payload))
@@ -625,26 +653,31 @@ def _parse_rates(ws: Any) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
     return rates_start, rates_end
 
 
-def _parse_cash_balances(ws: Any) -> dict[str, Decimal]:
-    """Return incoming cash balances by currency from the cash balances report."""
+def _parse_cash_balances(ws: Any) -> CashBalances:
+    """Return incoming and outgoing cash balances by currency."""
     title_row = _find_section(ws, (CASH_BALANCE_TITLE,))
     header_row = _find_header_row(ws, title_row)
     columns = _read_header_columns(ws, header_row, CASH_BALANCE_HEADERS)
 
     total_row: int | None = None
-    total_col: int | None = None
+    total_cols: list[int] = []
     for row in range(header_row + 1, min(ws.max_row, header_row + 5) + 1):
-        for col in range(1, ws.max_column + 1):
-            if _normalize(ws.cell(row, col).value) == "итого":
-                total_row = row
-                total_col = col
-                break
-        if total_col is not None:
+        hits = [
+            col
+            for col in range(1, ws.max_column + 1)
+            if _normalize(ws.cell(row, col).value) == "итого"
+        ]
+        if hits:
+            total_row = row
+            total_cols = sorted(hits)
             break
-    if total_row is None or total_col is None:
-        raise ValueError("cannot find the incoming cash total column")
+    if total_row is None or not total_cols:
+        raise ValueError("cannot find the cash balance total columns")
+    incoming_col = total_cols[0]
+    closing_col = total_cols[-1] if len(total_cols) > 1 else incoming_col
 
-    balances: dict[str, Decimal] = {}
+    opening: dict[str, Decimal] = {}
+    closing: dict[str, Decimal] = {}
     for row in range(total_row + 1, ws.max_row + 1):
         raw_currency = ws.cell(row, columns["currency"]).value
         code = str(raw_currency or "").strip().upper()
@@ -656,10 +689,13 @@ def _parse_cash_balances(ws: Any) -> dict[str, Decimal]:
             code = "RUB"
         if not re.fullmatch(r"[A-Z]{3}", code):
             continue
-        balances[code] = _to_decimal(
-            ws.cell(row, total_col).value, default=Decimal("0")
+        opening[code] = _to_decimal(
+            ws.cell(row, incoming_col).value, default=Decimal("0")
         )
-    return balances
+        closing[code] = _to_decimal(
+            ws.cell(row, closing_col).value, default=Decimal("0")
+        )
+    return CashBalances(opening=opening, closing=closing)
 
 
 def _parse_cash_redemptions(ws: Any) -> list[tuple[date, Decimal, str, str]]:
@@ -788,42 +824,121 @@ def _classify_income_operation(operation: object, comment: object) -> str | None
     return None
 
 
-def _parse_incomes(ws: Any, instruments: dict[str, Instrument]) -> list[ReportIncome]:
-    """Parse dividends, coupons and ZPIF income payments from cash flows."""
+def _is_informational_cash_row(comment: str) -> bool:
+    """REPO rate difference rows are informational and do not move cash."""
+    text = _normalize(comment)
+    return "разница между суммами по специальным сделкам репо" in text
+
+
+def _parse_cash_flow_role(
+    operation: str,
+    comment: str,
+    *,
+    amount: Decimal,
+    income_type: str | None,
+) -> str:
+    """Classify a VTB cash flow operation into an Eign trade role."""
+    if income_type is not None:
+        return "INCOME_SETTLEMENT"
+    op = _normalize(operation)
+    text = f"{op} {_normalize(comment)}"
+    if op.startswith("зачисление денежных средств"):
+        return "DEPOSIT" if amount > 0 else "WITHDRAWAL"
+    if op.startswith("списание денежных средств"):
+        return "WITHDRAWAL" if amount < 0 else "DEPOSIT"
+    if op.startswith("вознаграждение брокера"):
+        return "CASH_FEE"
+    if "ндфл" in text:
+        return "CASH_TAX"
+    if "сальдо расчетов по сделкам с ценными бумагами" in op:
+        return "TRADE_SETTLEMENT"
+    if "сальдо расчетов по сделкам с иностранной валютой" in op:
+        return "CASH_CONVERSION"
+    if "погашение ценных бумаг" in op:
+        return "TRADE_SETTLEMENT"
+    if "перевод денежных средств" in op:
+        return "CASH_TRANSFER"
+    if "вариационная маржа" in op or "иные неторговые операции" in op:
+        return "CASH_ADJUSTMENT"
+    return "CASH_ADJUSTMENT"
+
+
+def _parse_cash_flows(
+    ws: Any, instruments: dict[str, Instrument]
+) -> tuple[list[CashFlow], list[ReportIncome], int, list[str]]:
+    """Parse all cash movements and income rows from the cash flow section."""
     title_row = _find_section(ws, (CASHFLOW_TITLE,))
     header_row = _find_header_row(ws, title_row)
     columns = _read_header_columns(ws, header_row, CASHFLOW_HEADERS)
     stop_row = _find_section(ws, (BALANCE_TITLE,))
 
+    cash_flows: list[CashFlow] = []
     incomes: list[ReportIncome] = []
+    skipped_informational = 0
+    unknown_operations: list[str] = []
     for row in range(header_row + 1, stop_row):
-        operation = ws.cell(row, columns["operation"]).value
-        if operation is None:
+        raw_date = ws.cell(row, columns["date"]).value
+        raw_amount = ws.cell(row, columns["amount"]).value
+        raw_currency = ws.cell(row, columns["currency"]).value
+        raw_operation = ws.cell(row, columns["operation"]).value
+        if raw_date in (None, "") or raw_amount in (None, "") or raw_operation is None:
             continue
+        try:
+            payment_date = _parse_datetime(raw_date).date()
+            amount = _to_decimal(raw_amount)
+            currency = _normalize_currency(raw_currency)
+        except ValueError:
+            continue
+        operation = " ".join(str(raw_operation).split())
         comment_raw = str(ws.cell(row, columns["comment"]).value or "")
         comment = " ".join(comment_raw.split())
-        income_type = _classify_income_operation(operation, comment)
-        if income_type is None:
+        if _is_informational_cash_row(comment):
+            skipped_informational += 1
             continue
-
-        payment_date = _parse_datetime(ws.cell(row, columns["date"]).value).date()
-        amount = _to_decimal(ws.cell(row, columns["amount"]).value)
-        if amount <= 0:
-            raise ValueError(f"non-positive income amount in row {row}")
-        currency = _normalize_currency(ws.cell(row, columns["currency"]).value)
-        instrument = _match_income_instrument(comment, instruments)
-        incomes.append(
-            ReportIncome(
+        if currency == "GLD":
+            continue
+        if amount == 0:
+            continue
+        income_type = _classify_income_operation(operation, comment)
+        trade_role = _parse_cash_flow_role(
+            operation,
+            comment,
+            amount=amount,
+            income_type=income_type,
+        )
+        normalized_op = _normalize(operation)
+        if trade_role == "CASH_ADJUSTMENT" and not (
+            "вариационная маржа" in normalized_op
+            or "иные неторговые операции" in normalized_op
+        ):
+            unknown_operations.append(f"row {row}: {operation!r} ({comment!r})")
+        cash_flows.append(
+            CashFlow(
                 row=row,
-                instrument=instrument,
-                payment_date=payment_date,
+                trade_date=payment_date,
                 amount=amount,
                 currency=currency,
-                income_type=income_type,
-                comment=comment or str(operation).strip(),
+                operation=operation,
+                comment=comment,
+                trade_role=trade_role,
             )
         )
-    return incomes
+        if income_type is not None:
+            if amount <= 0:
+                raise ValueError(f"non-positive income amount in row {row}")
+            instrument = _match_income_instrument(comment, instruments)
+            incomes.append(
+                ReportIncome(
+                    row=row,
+                    instrument=instrument,
+                    payment_date=payment_date,
+                    amount=amount,
+                    currency=currency,
+                    income_type=income_type,
+                    comment=comment or operation,
+                )
+            )
+    return cash_flows, incomes, skipped_informational, unknown_operations
 
 
 def _income_group_key(
@@ -891,6 +1006,7 @@ def _income_payload(income: ReportIncome, asset_id: int | None) -> dict[str, Any
         "incomeType": income.income_type,
         "currency": income.currency,
         "actualAmount": _to_money(income.amount),
+        "creditCash": False,
         "note": _income_note(income.comment),
     }
 
@@ -1541,6 +1657,14 @@ def _build_gold_opening_trade(
     )
 
 
+def _cash_key(currency: str) -> str:
+    return f"cash:{currency}"
+
+
+def _cash_asset_name(currency: str) -> str:
+    return f"Денежные средства {currency}"
+
+
 def parse_report(
     path: Path,
 ) -> tuple[
@@ -1550,8 +1674,12 @@ def parse_report(
     date,
     date,
     dict[str, Decimal],
+    list[CashFlow],
+    CashBalances,
+    int,
+    list[str],
 ]:
-    """Parse the workbook and return trades, incomes, period and closing balances."""
+    """Parse the workbook and return trades, cash flows, incomes and balances."""
     with warnings.catch_warnings():
         # The VTB workbook has no default style; openpyxl warns about it.
         warnings.filterwarnings(
@@ -1570,7 +1698,12 @@ def parse_report(
         redemptions = _parse_redemptions(ws, instruments)
         transfers = _parse_transfers(ws, instruments)
         conversions = _parse_conversions(ws, instruments, balance_keys)
-        incomes = _parse_incomes(ws, instruments)
+        (
+            cash_flows,
+            incomes,
+            skipped_informational,
+            unknown_operations,
+        ) = _parse_cash_flows(ws, instruments)
     finally:
         workbook.close()
 
@@ -1585,7 +1718,7 @@ def parse_report(
         instruments, trade_currencies, redemption_terms, period_start, rates_end
     )
     gold_opening = _build_gold_opening_trade(
-        fx_trades, cash_balances, period_start, rates_start
+        fx_trades, cash_balances.opening, period_start, rates_start
     )
     if gold_opening is not None:
         opening_trades.append(gold_opening)
@@ -1621,7 +1754,32 @@ def parse_report(
         key: instrument.closing_quantity
         for key, instrument in instruments.items()
     }
-    return trades, incomes, ignored_fx, period_start, period_end, closing_quantities
+    cash_currencies = (
+        (set(cash_balances.opening) | set(cash_balances.closing) | {
+            flow.currency for flow in cash_flows
+        })
+        - {"GLD"}
+    )
+    for currency in sorted(cash_currencies):
+        closing = cash_balances.closing.get(currency)
+        if closing is None or currency not in cash_balances.closing:
+            closing = cash_balances.opening.get(currency, Decimal("0")) + sum(
+                (flow.amount for flow in cash_flows if flow.currency == currency),
+                Decimal("0"),
+            )
+        closing_quantities[_cash_key(currency)] = closing
+    return (
+        trades,
+        incomes,
+        ignored_fx,
+        period_start,
+        period_end,
+        closing_quantities,
+        cash_flows,
+        cash_balances,
+        skipped_informational,
+        unknown_operations,
+    )
 
 
 def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
@@ -1664,6 +1822,15 @@ def build_asset_specs(trades: list[ReportTrade]) -> list[AssetSpec]:
 
 
 def _find_existing_asset(spec: AssetSpec, assets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if spec.asset_class_code == "CASH":
+        for asset in assets:
+            if (
+                str(asset.get("assetClassCode") or "") == "CASH"
+                and str(asset.get("currency") or "").upper() == spec.currency.upper()
+                and str(asset.get("custodian") or "") == spec.custodian
+            ):
+                return asset
+        return None
     if spec.isin:
         for asset in assets:
             if str(asset.get("isin") or "").upper() == spec.isin.upper():
@@ -1723,6 +1890,16 @@ def _asset_payload(spec: AssetSpec, class_id: int) -> dict[str, Any]:
     return payload
 
 
+def _trade_role(trade: ReportTrade) -> str:
+    return {
+        "opening": "OPENING_BALANCE",
+        "redemption": "REDEMPTION",
+        "transfer": "TRANSFER",
+        "conversion": "CONVERSION",
+        "trade": "TRADE",
+    }.get(trade.source, "TRADE")
+
+
 def _trade_payload(trade: ReportTrade, asset_id: int) -> dict[str, Any]:
     return {
         "assetId": asset_id,
@@ -1732,8 +1909,50 @@ def _trade_payload(trade: ReportTrade, asset_id: int) -> dict[str, Any]:
         "price": _to_money(trade.price),
         "fee": _to_money(trade.fee),
         "currency": trade.currency,
+        "tradeRole": _trade_role(trade),
+        "createCashSettlement": False,
         "note": trade.note,
     }
+
+
+def _cash_trade_note(flow: CashFlow) -> str:
+    base = f"ВТБ, ДС, {flow.trade_date:%d.%m.%Y}, {flow.operation}"
+    if flow.comment:
+        base = f"{base}: {flow.comment}"
+    note = f"{base} [строка {flow.row}]"
+    if len(note) <= 512:
+        return note
+    return f"{note[:509]}..."
+
+
+def _cash_trade_payload(flow: CashFlow, asset_id: int) -> dict[str, Any]:
+    return {
+        "assetId": asset_id,
+        "tradeType": "BUY" if flow.amount > 0 else "SELL",
+        "tradeDate": flow.trade_date.isoformat(),
+        "amount": _to_money(abs(flow.amount)),
+        "currency": flow.currency,
+        "tradeRole": flow.trade_role,
+        "note": _cash_trade_note(flow),
+    }
+
+
+def _cash_opening_note(period_start: date, currency: str) -> str:
+    return (
+        f"ВТБ, входящий остаток денежных средств "
+        f"на {period_start:%d.%m.%Y}: {currency}"
+    )
+
+
+def _cash_adjustment_note(
+    period_end: date, currency: str, difference: Decimal, *, opening: bool
+) -> str:
+    kind = "входящего" if opening else "исходящего"
+    sign = "+" if difference > 0 else ""
+    return (
+        f"ВТБ, корректировка {kind} остатка денежных средств "
+        f"на {period_end:%d.%m.%Y}: {currency} {sign}{_format_decimal(difference)}"
+    )
 
 
 def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
@@ -1744,9 +1963,41 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         period_start,
         period_end,
         closing_quantities,
+        cash_flows,
+        cash_balances,
+        skipped_informational,
+        unknown_operations,
     ) = parse_report(input_path)
     income_groups = _aggregate_incomes(raw_incomes)
     specs = build_asset_specs(trades)
+    all_cash_currencies = (
+        set(cash_balances.opening)
+        | set(cash_balances.closing)
+        | {flow.currency for flow in cash_flows}
+    ) - {"GLD"}
+    cash_currencies = sorted(
+        currency
+        for currency in all_cash_currencies
+        if cash_balances.opening.get(currency, Decimal("0")) != 0
+        or cash_balances.closing.get(currency, Decimal("0")) != 0
+        or any(flow.currency == currency for flow in cash_flows)
+    )
+    cash_specs = [
+        AssetSpec(
+            instrument_key=_cash_key(currency),
+            name=_cash_asset_name(currency),
+            isin=None,
+            asset_class_code="CASH",
+            unit=currency,
+            currency=currency,
+            metal_code=None,
+            metal_form=None,
+            ticker=None,
+            custodian=DEFAULT_CUSTODIAN,
+        )
+        for currency in cash_currencies
+    ]
+    all_specs = specs + cash_specs
 
     print(f"Report: {input_path}")
     opening_count = sum(1 for trade in trades if trade.source == "opening")
@@ -1760,6 +2011,18 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
     )
     print(f"Ignored non-gold FX trades: {ignored_fx}")
     print(f"Positions referenced by trades: {len(specs)}")
+    print(
+        f"Cash accounts: {len(cash_specs)} {cash_currencies}; "
+        f"cash movements: {len(cash_flows)}; "
+        f"skipped informational rows: {skipped_informational}"
+    )
+    if unknown_operations:
+        print(
+            f"Unknown cash operations treated as CASH_ADJUSTMENT: "
+            f"{len(unknown_operations)}"
+        )
+        for item in unknown_operations:
+            print(f"  {item}")
     print(
         f"Income payments: {len(raw_incomes)}; "
         f"grouped by asset/month/type: {len(income_groups)}"
@@ -1782,13 +2045,13 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         key = _income_api_key(row)
         if key is not None:
             existing_income_keys.add(key)
-    spec_by_key = {spec.instrument_key: spec for spec in specs}
+    spec_by_key = {spec.instrument_key: spec for spec in all_specs}
 
     asset_id_by_key: dict[str, int] = {}
     created_assets = 0
     reused_assets = 0
     planned_assets = 0
-    for spec in specs:
+    for spec in all_specs:
         class_id = class_ids.get(spec.asset_class_code)
         if class_id is None:
             raise RuntimeError(
@@ -1896,6 +2159,170 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         imported += 1
         existing_trade_notes.add(trade.note)
 
+    imported_cash = 0
+    already_present_cash = 0
+    skipped_cash_openings = 0
+    cash_conflicts: list[tuple[CashFlow, str]] = []
+    cash_adjustments = 0
+
+    for currency in cash_currencies:
+        opening = cash_balances.opening.get(currency, Decimal("0"))
+        if opening == 0:
+            continue
+        if opening < 0:
+            raise ValueError(f"negative opening cash balance for {currency}: {opening}")
+        note = _cash_opening_note(period_start, currency)
+        if note in existing_trade_notes:
+            already_present_cash += 1
+            continue
+        spec = spec_by_key.get(_cash_key(currency))
+        existing_asset = (
+            _find_existing_asset(spec, assets_before) if spec is not None else None
+        )
+        if existing_asset is not None:
+            prior_balance, has_prior_history = _existing_prior_net_quantity(
+                existing_trades, int(existing_asset["id"]), period_start
+            )
+            if has_prior_history:
+                if abs(prior_balance - opening) <= OPENING_QUANTITY_TOLERANCE:
+                    skipped_cash_openings += 1
+                    print(
+                        f"  opening cash balance already in portfolio: "
+                        f"{currency} ({_format_decimal(prior_balance)})"
+                    )
+                    continue
+                difference = opening - prior_balance
+                print(
+                    f"  WARNING: opening cash balance mismatch for {currency}: "
+                    f"Eign has {_format_decimal(prior_balance)}, report has "
+                    f"{_format_decimal(opening)}; creating CASH_ADJUSTMENT "
+                    f"{_format_decimal(difference)}"
+                )
+                adjustment_note = _cash_adjustment_note(
+                    period_start, currency, difference, opening=True
+                )
+                if adjustment_note not in existing_trade_notes:
+                    if dry_run:
+                        cash_adjustments += 1
+                    else:
+                        asset_id = asset_id_by_key[_cash_key(currency)]
+                        client.create_trade(
+                            {
+                                "assetId": asset_id,
+                                "tradeType": "BUY" if difference > 0 else "SELL",
+                                "tradeDate": period_start.isoformat(),
+                                "amount": _to_money(abs(difference)),
+                                "currency": currency,
+                                "tradeRole": "CASH_ADJUSTMENT",
+                                "note": adjustment_note,
+                            }
+                        )
+                        existing_trade_notes.add(adjustment_note)
+                        cash_adjustments += 1
+                continue
+        if dry_run:
+            imported_cash += 1
+            continue
+        asset_id = asset_id_by_key.get(_cash_key(currency))
+        if asset_id is None:
+            raise RuntimeError(f"cash asset for {currency} was not created or found")
+        client.create_trade(
+            {
+                "assetId": asset_id,
+                "tradeType": "BUY",
+                "tradeDate": period_start.isoformat(),
+                "amount": _to_money(opening),
+                "currency": currency,
+                "tradeRole": "OPENING_BALANCE",
+                "note": note,
+            }
+        )
+        imported_cash += 1
+        existing_trade_notes.add(note)
+
+    for flow in sorted(
+        cash_flows,
+        key=lambda item: (
+            item.trade_date,
+            0 if item.amount > 0 else 1,
+            item.row,
+        ),
+    ):
+        if flow.amount == 0:
+            continue
+        note = _cash_trade_note(flow)
+        if note in existing_trade_notes:
+            already_present_cash += 1
+            continue
+        if dry_run:
+            imported_cash += 1
+            continue
+        asset_id = asset_id_by_key.get(_cash_key(flow.currency))
+        if asset_id is None:
+            raise RuntimeError(
+                f"cash asset for {flow.currency} was not created or found"
+            )
+        try:
+            client.create_trade(_cash_trade_payload(flow, asset_id))
+        except EignApiError as exc:
+            if exc.status == 409:
+                cash_conflicts.append((flow, exc.detail))
+                print(
+                    f"  skipped cash movement (409): row {flow.row} "
+                    f"{flow.trade_date:%Y-%m-%d} {flow.trade_role} "
+                    f"{_format_decimal(flow.amount)} {flow.currency}: "
+                    f"{exc.detail}"
+                )
+                continue
+            raise RuntimeError(
+                f"failed to register cash movement from row {flow.row} "
+                f"({flow.operation!r}, {flow.trade_date:%Y-%m-%d}, "
+                f"{_format_decimal(flow.amount)} {flow.currency}): {exc}"
+            ) from exc
+        imported_cash += 1
+        existing_trade_notes.add(note)
+
+    for currency in cash_currencies:
+        opening = cash_balances.opening.get(currency, Decimal("0"))
+        computed_closing = opening + sum(
+            (flow.amount for flow in cash_flows if flow.currency == currency),
+            Decimal("0"),
+        )
+        target_closing = cash_balances.closing.get(currency, computed_closing)
+        difference = target_closing - computed_closing
+        if abs(difference) <= OPENING_QUANTITY_TOLERANCE:
+            continue
+        print(
+            f"  WARNING: closing cash balance mismatch for {currency}: "
+            f"calculated {_format_decimal(computed_closing)}, report has "
+            f"{_format_decimal(target_closing)}; creating CASH_ADJUSTMENT "
+            f"{_format_decimal(difference)}"
+        )
+        adjustment_note = _cash_adjustment_note(
+            period_end, currency, difference, opening=False
+        )
+        if adjustment_note in existing_trade_notes:
+            continue
+        if dry_run:
+            cash_adjustments += 1
+            continue
+        asset_id = asset_id_by_key.get(_cash_key(currency))
+        if asset_id is None:
+            raise RuntimeError(f"cash asset for {currency} was not created or found")
+        client.create_trade(
+            {
+                "assetId": asset_id,
+                "tradeType": "BUY" if difference > 0 else "SELL",
+                "tradeDate": period_end.isoformat(),
+                "amount": _to_money(abs(difference)),
+                "currency": currency,
+                "tradeRole": "CASH_ADJUSTMENT",
+                "note": adjustment_note,
+            }
+        )
+        existing_trade_notes.add(adjustment_note)
+        cash_adjustments += 1
+
     imported_incomes = 0
     already_present_incomes = 0
     portfolio_incomes = 0
@@ -1957,6 +2384,12 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
             f"opening balances matched: {skipped_openings}"
         )
         print(
+            f"Cash movements to import: {imported_cash}; "
+            f"already present: {already_present_cash}; "
+            f"opening balances matched: {skipped_cash_openings}; "
+            f"adjustments: {cash_adjustments}"
+        )
+        print(
             f"Incomes to import: {imported_incomes}; "
             f"already present: {already_present_incomes}; "
             f"portfolio fallback: {portfolio_incomes}"
@@ -1987,6 +2420,13 @@ def run_import(input_path: Path, client: EignClient, *, dry_run: bool) -> int:
         f"Imported trades: {imported}; already present: {already_present}; "
         f"opening balances matched: {skipped_openings}; "
         f"skipped with 409: {len(skipped_conflicts)}"
+    )
+    print(
+        f"Imported cash movements: {imported_cash}; "
+        f"already present: {already_present_cash}; "
+        f"opening balances matched: {skipped_cash_openings}; "
+        f"adjustments: {cash_adjustments}; "
+        f"skipped with 409: {len(cash_conflicts)}"
     )
     print(
         f"Imported incomes: {imported_incomes}; "

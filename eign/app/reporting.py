@@ -54,10 +54,11 @@ def load_snapshots(
 
 
 def load_flows(session: Session, owner_id: int, end_date: date) -> list[tuple[date, Decimal]]:
-    """Cash flows of the user up to `end_date`.
+    """External cash flows of the user up to `end_date`.
 
-    Buy trades are money invested, sell trades are money withdrawn, which is
-    what the time-weighted return has to correct for.
+    Only `affects_cash_flow` trades are included: CASH deposits/withdrawals
+    (and external in-kind transfers). Security trades and internal cash
+    movements are marked as not affecting cash flow.
     """
     trades = session.execute(
         select(TradeModel)

@@ -5,6 +5,7 @@ import { resolveIdentity } from "@/lib/identity";
 import {
   firstValue,
   parseDate,
+  parseFlag,
   parsePage,
   parsePageSize,
   parsePositiveInt,
@@ -44,6 +45,7 @@ export default async function TradesPage({
   const tradeType = parseTradeType(params.type);
   const dateFrom = parseDate(params.from);
   const dateTo = parseDate(params.to);
+  const includeTechnical = parseFlag(params.technical);
   const sortBy = parseSort(params.sort, SORT_FIELDS, "tradeDate");
   const sortDir = parseSortDir(params.dir, "desc");
 
@@ -56,6 +58,7 @@ export default async function TradesPage({
         tradeType,
         dateFrom,
         dateTo,
+        includeTechnical,
         sortBy,
         sortDir,
       }),
@@ -73,6 +76,7 @@ export default async function TradesPage({
         tradeType={tradeType ?? ""}
         dateFrom={dateFrom ?? ""}
         dateTo={dateTo ?? ""}
+        includeTechnical={includeTechnical}
         sortBy={sortBy}
         sortDir={sortDir}
       />

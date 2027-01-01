@@ -32,6 +32,7 @@ export function TradeForm({
   onCancel: () => void;
 }) {
   const [assetId, setAssetId] = useState(trade ? String(trade.assetId) : "");
+  const [settlementAssetId, setSettlementAssetId] = useState("");
   const [tradeType, setTradeType] = useState<TradeType>(trade?.tradeType ?? "BUY");
   const [tradeDate, setTradeDate] = useState(trade?.tradeDate ?? today());
   const [quantity, setQuantity] = useState(trade ? String(trade.quantity) : "");
@@ -44,6 +45,21 @@ export function TradeForm({
 
   const selectedAsset = assets.find((asset) => String(asset.id) === assetId);
   const isCash = selectedAsset?.assetClassCode === "CASH";
+  const matchingCashAccounts =
+    selectedAsset && !isCash
+      ? assets.filter(
+          (asset) =>
+            asset.assetClassCode === "CASH" &&
+            asset.currency === selectedAsset.currency &&
+            (asset.custodian ?? "") === (selectedAsset.custodian ?? ""),
+        )
+      : [];
+  const effectiveSettlementAssetId =
+    settlementAssetId !== ""
+      ? settlementAssetId
+      : matchingCashAccounts.length === 1
+        ? String(matchingCashAccounts[0]?.id ?? "")
+        : "";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -66,6 +82,7 @@ export function TradeForm({
       quantity?: number;
       price?: number;
       fee?: number;
+      settlementAssetId?: number;
       note: string | null;
     };
 
@@ -92,12 +109,27 @@ export function TradeForm({
         setError("Fee cannot be negative.");
         return;
       }
+      if (!trade) {
+        if (matchingCashAccounts.length === 0) {
+          setError(
+            "Create a CASH position for this broker and currency before registering a security trade.",
+          );
+          return;
+        }
+        if (effectiveSettlementAssetId === "") {
+          setError("Choose the cash account that settles the trade.");
+          return;
+        }
+      }
       payload = {
         tradeType,
         tradeDate,
         quantity: parsedQuantity,
         price: parsedPrice,
         fee: parsedFee,
+        ...(!trade && effectiveSettlementAssetId !== ""
+          ? { settlementAssetId: Number(effectiveSettlementAssetId) }
+          : {}),
         note: noteValue,
       };
     }
@@ -130,7 +162,10 @@ export function TradeForm({
           <Select
             id="trade-asset"
             value={assetId}
-            onChange={(event) => setAssetId(event.target.value)}
+            onChange={(event) => {
+              setAssetId(event.target.value);
+              setSettlementAssetId("");
+            }}
             disabled={trade !== null}
             // eslint-disable-next-line jsx-a11y/no-autofocus
             autoFocus
@@ -143,6 +178,33 @@ export function TradeForm({
             ))}
           </Select>
         </Field>
+        {!isCash && selectedAsset && trade === null ? (
+          <Field
+            label="Settlement cash account"
+            htmlFor="trade-settlement-asset"
+            hint={
+              trade
+                ? "A linked settlement row is recalculated automatically."
+                : matchingCashAccounts.length === 0
+                  ? "No matching CASH account: create one for the same broker and currency first."
+                  : "The cash account is debited on BUY and credited on SELL, including the fee."
+            }
+          >
+            <Select
+              id="trade-settlement-asset"
+              value={effectiveSettlementAssetId}
+              onChange={(event) => setSettlementAssetId(event.target.value)}
+              disabled={trade !== null || matchingCashAccounts.length <= 1}
+            >
+              <option value="">Choose cash account:</option>
+              {matchingCashAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name} ({account.currency})
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
         <Field label={isCash ? "Operation" : "Direction"} htmlFor="trade-type">
           <Select
             id="trade-type"

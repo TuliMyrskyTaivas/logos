@@ -128,11 +128,15 @@ def test_user_tax_rate_defaults_and_plan_override(
 
 
 def test_progress_uses_actual_income_with_same_currency(
-    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(
         name="ЗПИФ A", assetClassId=3, unit="unit", currency="RUB", quantity=100
     )
+    cash_factory()
     plan = _plan(client, admin, asset["id"], amountPerUnit=10).json()
     assert plan["plannedNet"] == 870
 
@@ -185,9 +189,13 @@ def test_progress_uses_actual_income_with_same_currency(
 
 
 def test_cancelled_income_plan_is_never_executed(
-    client: TestClient, admin: dict[str, str], asset_factory: Callable[..., dict[str, Any]]
+    client: TestClient,
+    admin: dict[str, str],
+    asset_factory: Callable[..., dict[str, Any]],
+    cash_factory: Callable[..., dict[str, Any]],
 ) -> None:
     asset = asset_factory(name="ЗПИФ A", assetClassId=3, unit="unit", quantity=100)
+    cash_factory()
     plan = _plan(client, admin, asset["id"], amountPerUnit=10).json()
     _income(client, admin, asset["id"], actualAmount=1500)
     assert _plans(client, admin)[0]["status"] == "executed"

@@ -26,6 +26,7 @@ export function TradesView({
   tradeType,
   dateFrom,
   dateTo,
+  includeTechnical,
   sortBy,
   sortDir,
 }: {
@@ -39,6 +40,7 @@ export function TradesView({
   tradeType: "" | TradeType;
   dateFrom: string;
   dateTo: string;
+  includeTechnical: boolean;
   sortBy: TradeSortField;
   sortDir: SortDirection;
 }) {
@@ -110,6 +112,7 @@ export function TradesView({
         tradeType={tradeType}
         dateFrom={dateFrom}
         dateTo={dateTo}
+        includeTechnical={includeTechnical}
         sortBy={sortBy}
         sortDir={sortDir}
         onEdit={handleEdit}
@@ -122,7 +125,7 @@ export function TradesView({
         description={
           target?.kind === "edit"
             ? "The position is recalculated from the whole remaining trade history."
-            : "The trade is recorded in the position currency; cash trades use an amount only."
+            : "The trade is recorded in the position currency; cash trades use an amount only and security trades are settled from a matching cash account."
         }
         onClose={() => setTarget(null)}
       >
