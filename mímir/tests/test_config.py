@@ -55,7 +55,7 @@ def test_database_url_simple(clean_env: None) -> None:
     )
     assert (
         settings.database_url
-        == "postgresql+psycopg2://postgres:postgres@localhost:5432/finance_db"
+        == "postgresql+psycopg://postgres:postgres@localhost:5432/finance_db"
     )
 
 
@@ -69,5 +69,5 @@ def test_database_url_encodes_special_chars(clean_env: None) -> None:
     )
     assert (
         settings.database_url
-        == "postgresql+psycopg2://logos_user:%266Fb_xi9%2FyfxAWgu@db:5432/finance_db"
+        == "postgresql+psycopg://logos_user:%266Fb_xi9%2FyfxAWgu@db:5432/finance_db"
     )

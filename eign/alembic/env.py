@@ -32,7 +32,7 @@ config = context.config
 def _migration_url() -> str:
     """Build the migration URL from POSTGRES_* (migrations need a superuser)."""
     url = URL.create(
-        drivername="postgresql+psycopg2",
+        drivername="postgresql+psycopg",
         username=os.getenv("POSTGRES_USER", "postgres"),
         password=os.getenv("POSTGRES_PASSWORD", "postgres"),
         host=os.getenv("POSTGRES_HOST", "localhost"),

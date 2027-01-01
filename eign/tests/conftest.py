@@ -65,7 +65,7 @@ os.environ.update(
 
 def _make_url(db_name: str) -> URL:
     return URL.create(
-        drivername="postgresql+psycopg2",
+        drivername="postgresql+psycopg",
         username=DB_USER,
         password=DB_PASSWORD,
         host=DB_HOST,

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     def database_url(self) -> str:
         """Build a SQLAlchemy URL, safely encoding special characters."""
         return URL.create(
-            drivername="postgresql+psycopg2",
+            drivername="postgresql+psycopg",
             username=self.db_user,
             password=self.db_password,
             host=self.db_host,
